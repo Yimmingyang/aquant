@@ -1,0 +1,9 @@
+.git
+.superpowers
+.pytest_cache
+pytest-cache-files-*
+tests_tmp
+work/pytest-tmp
+__pycache__
+*.pyc
+outputs

@@ -1,0 +1,15 @@
+.superpowers/
+__pycache__/
+.pytest_cache/
+pytest-cache-files-*/
+tests_tmp/
+work/pytest-tmp/
+.venv/
+data/cache/
+data/*.db
+data/test-dbs/
+.env
+logs/
+outputs/
+web/node_modules/
+web/dist/

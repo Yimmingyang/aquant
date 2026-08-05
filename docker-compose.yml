@@ -1,0 +1,52 @@
+services:
+  aquant:
+    build: .
+    container_name: aquant
+    restart: unless-stopped
+    environment:
+      FUYAO_TOKEN: ${FUYAO_TOKEN:-}
+      FUYAO_API_KEY: ${FUYAO_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      AQUANT_ADMIN_PASSWORD: ${AQUANT_ADMIN_PASSWORD:-admin}
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./data:/app/data
+  aquant_api:
+    build: .
+    container_name: aquant_api
+    restart: unless-stopped
+    command: ["python", "-m", "aquant.live_api"]
+    environment:
+      FUYAO_TOKEN: ${FUYAO_TOKEN:-}
+      FUYAO_API_KEY: ${FUYAO_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      AQUANT_ADMIN_PASSWORD: ${AQUANT_ADMIN_PASSWORD:-admin}
+    ports:
+      - "127.0.0.1:8502:8502"
+    volumes:
+      - ./data:/app/data
+  aquant_learning:
+    build: .
+    container_name: aquant_learning
+    restart: unless-stopped
+    command: ["python", "-m", "aquant.research.worker"]
+    environment:
+      FUYAO_TOKEN: ${FUYAO_TOKEN:-}
+      FUYAO_API_KEY: ${FUYAO_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
+      AQUANT_LEARNING_INTERVAL: ${AQUANT_LEARNING_INTERVAL:-900}
+    volumes:
+      - ./data:/app/data
+  aquant_web:
+    build:
+      context: ./web
+    container_name: aquant_web
+    restart: unless-stopped
+    depends_on:
+      - aquant_api
+    ports:
+      - "127.0.0.1:8503:80"
