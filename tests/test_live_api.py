@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pandas as pd
+import pytest
 
 from aquant import live_api
 from aquant.portfolio.store import PortfolioStore
@@ -131,6 +132,17 @@ def test_live_api_authenticate_payload_returns_account_token():
     assert payload["ok"] is True
     assert payload["account"]["username"] == "admin"
     assert payload["token"]
+
+
+def test_live_api_account_token_rejects_tampering():
+    store = PortfolioStore(make_db_path())
+    account = store.bootstrap_admin("admin", "admin")
+    token = live_api.issue_account_token(account)
+    encoded, signature = token.rsplit(".", maxsplit=1)
+    tampered = f"{encoded[:-1]}X.{signature}"
+
+    with pytest.raises(PermissionError):
+        live_api.account_from_token(tampered, store=store)
 
 
 def test_live_api_holding_payload_returns_real_portfolio_summary():

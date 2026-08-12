@@ -9,6 +9,7 @@ services:
       API_KEY: ${API_KEY:-}
       TUSHARE_TOKEN: ${TUSHARE_TOKEN:-}
       AQUANT_ADMIN_PASSWORD: ${AQUANT_ADMIN_PASSWORD:-admin}
+      AQUANT_TOKEN_SECRET: ${AQUANT_TOKEN_SECRET:?AQUANT_TOKEN_SECRET must be set}
     ports:
       - "127.0.0.1:8501:8501"
     volumes:

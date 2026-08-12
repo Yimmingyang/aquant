@@ -1,6 +1,8 @@
 ﻿from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import time
@@ -244,15 +246,40 @@ def research_store() -> ResearchStore:
     return ResearchStore(os.getenv("AQUANT_DB_PATH", "data/aquant.db"))
 
 
+def _token_secret() -> bytes:
+    """Return the server-side key used to sign login tokens.
+
+    Docker Compose requires ``AQUANT_TOKEN_SECRET`` for the public API.  The
+    fallback keeps direct library use and the test suite working, but must not
+    be used for an Internet-facing deployment.
+    """
+
+    return os.getenv("AQUANT_TOKEN_SECRET", "aquant-development-token-secret").encode("utf-8")
+
+
 def issue_account_token(account: Account) -> str:
-    payload = {"id": account.id, "username": account.username, "role": account.role, "issued_at": int(time.time())}
-    return base64.urlsafe_b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    """Create a signed, short-lived token without embedding trusted roles."""
+
+    now = int(time.time())
+    payload = {"id": account.id, "issued_at": now, "expires_at": now + 7 * 24 * 60 * 60}
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).rstrip(b"=").decode("ascii")
+    signature = hmac.new(_token_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{encoded}.{signature}"
 
 
 def account_from_token(token: str, *, store: PortfolioStore | None = None) -> Account:
     try:
-        payload = json.loads(base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8"))
+        encoded, signature = token.rsplit(".", maxsplit=1)
+        expected = hmac.new(_token_secret(), encoded.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError("invalid token signature")
+        padded = encoded + "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
         account_id = int(payload["id"])
+        if int(payload["expires_at"]) < int(time.time()):
+            raise ValueError("expired token")
     except Exception as exc:
         raise PermissionError("登录已失效，请重新登录。") from exc
     return (store or globals()["store"]()).get_account(account_id)
