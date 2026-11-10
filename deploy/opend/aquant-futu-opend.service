@@ -1,0 +1,17 @@
+[Unit]
+Description=Futu OpenD quote gateway for AQuant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/futu-opend
+ExecStart=/opt/futu-opend/FutuOpenD -api_ip=127.0.0.1 -api_port=11111 -console=0 -lang=en
+Restart=always
+RestartSec=10
+User=root
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

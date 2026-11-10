@@ -287,6 +287,64 @@ def test_create_market_data_provider_resolves_us_stock():
     assert isinstance(create_market_data_provider(DataProviderName.US_STOCK), YahooUsStockProvider)
 
 
+def test_futu_us_stock_provider_normalizes_us_bars_and_quotes():
+    from aquant.data.providers import FutuUsStockProvider
+
+    class FakeApi:
+        RET_OK = 0
+
+        class KLType:
+            K_DAY = "K_DAY"
+
+        class AuType:
+            QFQ = "QFQ"
+
+        class SubType:
+            QUOTE = "QUOTE"
+
+    class FakeContext:
+        closed = False
+
+        def request_history_kline(self, code, **kwargs):
+            assert code == "US.AAPL"
+            assert kwargs["ktype"] == "K_DAY"
+            return 0, pd.DataFrame([{
+                "time_key": "2026-10-08 16:00:00", "open": 250, "high": 255,
+                "low": 249, "close": 254, "volume": 1000, "turnover": 254000,
+            }]), None
+
+        def subscribe(self, codes, subtypes, subscribe_push=False):
+            assert codes == ["US.AAPL"]
+            assert subtypes == ["QUOTE"]
+            return 0, ""
+
+        def get_stock_quote(self, codes):
+            return 0, pd.DataFrame([{
+                "last_price": 255, "prev_close_price": 254, "high_price": 256,
+                "low_price": 250, "volume": 2000, "turnover": 510000, "name": "Apple",
+            }])
+
+        def close(self):
+            self.closed = True
+
+    contexts = []
+
+    def make_context(host, port):
+        assert (host, port) == ("127.0.0.1", 11111)
+        context = FakeContext()
+        contexts.append(context)
+        return context
+
+    provider = FutuUsStockProvider(host="127.0.0.1", context_factory=make_context, api=FakeApi())
+    bars = provider.daily_bars("AAPL", "2026-10-01", "2026-10-09")
+    quote = provider.quote("US.AAPL")
+
+    assert bars.iloc[0]["symbol"] == "AAPL"
+    assert bars.iloc[0]["close"] == 254
+    assert quote and quote["latestClose"] == 255
+    assert all(context.closed for context in contexts)
+
+
 class FakeYahooResponse:
     def raise_for_status(self):
         return None

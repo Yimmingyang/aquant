@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import os
 import time
-from typing import Protocol
+from typing import Callable, Protocol
 
 import pandas as pd
 
@@ -34,6 +36,20 @@ class FallbackMarketDataProvider:
                 return bars
             errors.append(f"{source.name}: empty result")
         raise RuntimeError("All market data providers failed: " + " | ".join(errors))
+
+    def quote(self, symbol: str) -> dict[str, float | str] | None:
+        """Return the first available real-time quote from the fallback chain."""
+        for source in self.sources:
+            reader = getattr(source, "quote", None)
+            if not callable(reader):
+                continue
+            try:
+                quote = reader(symbol)
+            except Exception:
+                continue
+            if quote:
+                return quote
+        return None
 
 
 def normalize_daily_bars(raw: pd.DataFrame, suffix: str = "") -> pd.DataFrame:
@@ -80,7 +96,12 @@ def compact_date(value: str) -> str:
 
 
 def timestamp_ms(value: str) -> int:
-    return int(pd.Timestamp(value).timestamp() * 1000)
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("Asia/Shanghai")
+    else:
+        timestamp = timestamp.tz_convert("Asia/Shanghai")
+    return int(timestamp.timestamp() * 1000)
 
 
 def infer_exchange_suffix(symbol: str) -> str:
@@ -89,6 +110,118 @@ def infer_exchange_suffix(symbol: str) -> str:
     if symbol.startswith(("5", "6", "9")):
         return ".SH"
     return ".SZ"
+
+
+_A_SHARE_PRICE_TICK = Decimal("0.01")
+
+
+def _a_share_limit_rate(symbol: str) -> float | None:
+    """Return the current regular A-share board limit rate.
+
+    This is deliberately only a board rule lookup.  ST treatment and the
+    no-limit window for a new listing cannot be inferred from a ticker.
+    """
+
+    normalized = symbol.strip().upper()
+    ticker = strip_exchange_suffix(normalized).zfill(6)
+    if normalized.endswith(".BJ"):
+        return 0.30
+    if normalized.endswith(".SZ") and ticker.startswith(("300", "301")):
+        return 0.20
+    if normalized.endswith(".SH") and ticker.startswith(("688", "689")):
+        return 0.20
+    if normalized.endswith((".SH", ".SZ")):
+        return 0.10
+    return None
+
+
+def _known_boolean(value: object) -> bool | None:
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "y"}:
+            return True
+        if normalized in {"0", "false", "no", "n"}:
+            return False
+        return None
+    return bool(value)
+
+
+def _price_on_tick(value: Decimal) -> float:
+    return float(value.quantize(_A_SHARE_PRICE_TICK, rounding=ROUND_HALF_UP))
+
+
+def infer_a_share_price_limits(
+    symbol: str,
+    previous_close: object,
+    *,
+    is_st: object = None,
+    is_new_listing: object = None,
+    reference_price_source: str = "unknown",
+) -> dict[str, object]:
+    """Infer daily limits only from an exchange reference price.
+
+    Historical Fuyao bars are forward-adjusted by default.  Shifting their
+    close column would therefore produce fictitious exchange limits, and an
+    unadjusted prior close would still be wrong on an ex-rights day.  The
+    function consequently accepts only the exchange ``prev_price`` supplied
+    by a current market snapshot.  Callers must also know that the security is
+    neither ST nor in its new-listing no-limit window.
+    """
+
+    rate = _a_share_limit_rate(symbol)
+    result: dict[str, object] = {
+        "previous_close": None,
+        "limit_up": None,
+        "limit_down": None,
+        "limit_rate": rate,
+        "limit_source": "unknown",
+        "is_inferred": False,
+    }
+    try:
+        reference = Decimal(str(previous_close))
+    except (InvalidOperation, TypeError, ValueError):
+        result["limit_source"] = "unknown_invalid_previous_close"
+        return result
+    if not reference.is_finite() or reference <= 0:
+        result["limit_source"] = "unknown_invalid_previous_close"
+        return result
+    result["previous_close"] = _price_on_tick(reference)
+
+    if reference_price_source not in {"exchange_prev_price", "snapshot_prev_price"}:
+        result["limit_source"] = "unknown_non_exchange_reference_price"
+        return result
+    if rate is None:
+        result["limit_source"] = "unknown_board_rule"
+        return result
+
+    st_status = _known_boolean(is_st)
+    if st_status is None:
+        result["limit_source"] = "unknown_st_status"
+        return result
+    if st_status:
+        result["limit_source"] = "unknown_st_rule"
+        return result
+
+    new_listing_status = _known_boolean(is_new_listing)
+    if new_listing_status is None:
+        result["limit_source"] = "unknown_new_listing_status"
+        return result
+    if new_listing_status:
+        result["limit_source"] = "unknown_new_listing_rule"
+        return result
+
+    decimal_rate = Decimal(str(rate))
+    result.update(
+        {
+            "limit_up": _price_on_tick(reference * (Decimal("1") + decimal_rate)),
+            "limit_down": _price_on_tick(reference * (Decimal("1") - decimal_rate)),
+            "limit_source": "inferred_from_exchange_prev_price",
+            "is_inferred": True,
+        }
+    )
+    return result
 
 
 def akshare_daily_symbol(symbol: str) -> str:
@@ -177,7 +310,10 @@ def normalize_tushare_daily_bars(raw: pd.DataFrame) -> pd.DataFrame:
     df["amount"] = df["amount"] * 1000
     for col in ["adj_factor", "is_suspended", "limit_up", "limit_down"]:
         if col not in df.columns:
-            df[col] = False if col == "is_suspended" else None
+            # Tushare's daily endpoint does not carry execution constraints.
+            # Keep them unknown until the dedicated endpoints are merged rather
+            # than silently claiming that a bar was not suspended.
+            df[col] = None
     return df[
         [
             "symbol",
@@ -217,12 +353,156 @@ class TushareProvider:
         return ts.pro_api()
 
     def daily_bars(self, symbol: str, start: str, end: str) -> pd.DataFrame:
-        raw = self._client().daily(
+        client = self._client()
+        raw = client.daily(
             ts_code=symbol,
             start_date=compact_date(start),
             end_date=compact_date(end),
         )
-        return normalize_tushare_daily_bars(raw)
+        bars = normalize_tushare_daily_bars(raw)
+        if bars.empty:
+            return bars
+
+        # The daily endpoint is the price source.  Merge the point-in-time
+        # fields used by the paper broker when the corresponding Tushare
+        # endpoints are available.  Optional calls are deliberately skipped
+        # for light-weight clients/tests that only implement ``daily``.
+        trade_dates = pd.to_datetime(bars["trade_date"]).dt.strftime("%Y%m%d")
+        start_date = compact_date(start)
+        end_date = compact_date(end)
+
+        adj_factor = getattr(client, "adj_factor", None)
+        if callable(adj_factor):
+            try:
+                factors = adj_factor(ts_code=symbol, start_date=start_date, end_date=end_date)
+                if isinstance(factors, pd.DataFrame) and not factors.empty:
+                    factors = factors[["trade_date", "adj_factor"]].copy()
+                    factors["trade_date"] = factors["trade_date"].astype(str)
+                    bars["_trade_date_key"] = trade_dates.to_numpy()
+                    bars = bars.merge(factors, left_on="_trade_date_key", right_on="trade_date", how="left", suffixes=("", "_factor"))
+                    bars["adj_factor"] = bars["adj_factor_factor"].where(bars["adj_factor_factor"].notna(), bars["adj_factor"])
+                    bars = bars.drop(columns=["_trade_date_key", "trade_date_factor", "adj_factor_factor"], errors="ignore")
+            except Exception:
+                pass
+
+        limits = getattr(client, "stk_limit", None)
+        if callable(limits):
+            try:
+                limit_rows = limits(ts_code=symbol, start_date=start_date, end_date=end_date)
+                if isinstance(limit_rows, pd.DataFrame) and not limit_rows.empty:
+                    limit_rows = limit_rows[["trade_date", "up_limit", "down_limit"]].copy()
+                    limit_rows["trade_date"] = limit_rows["trade_date"].astype(str)
+                    bars["_trade_date_key"] = pd.to_datetime(bars["trade_date"]).dt.strftime("%Y%m%d")
+                    bars = bars.merge(limit_rows, left_on="_trade_date_key", right_on="trade_date", how="left", suffixes=("", "_limit"))
+                    bars["limit_up"] = bars["up_limit"].where(bars["up_limit"].notna(), bars["limit_up"])
+                    bars["limit_down"] = bars["down_limit"].where(bars["down_limit"].notna(), bars["limit_down"])
+                    bars = bars.drop(columns=["_trade_date_key", "trade_date_limit", "up_limit", "down_limit"], errors="ignore")
+            except Exception:
+                pass
+
+        suspend = getattr(client, "suspend_d", None)
+        if callable(suspend):
+            try:
+                suspended = suspend(ts_code=symbol, start_date=start_date, end_date=end_date, suspend_type="S")
+                suspended_dates = set()
+                if isinstance(suspended, pd.DataFrame) and "trade_date" in suspended.columns:
+                    suspended_dates = set(suspended["trade_date"].astype(str))
+                bars["is_suspended"] = pd.to_datetime(bars["trade_date"]).dt.strftime("%Y%m%d").map(
+                    lambda value: value in suspended_dates
+                )
+            except Exception:
+                pass
+
+        return bars[[
+            "symbol", "trade_date", "open", "high", "low", "close", "volume", "amount",
+            "adj_factor", "is_suspended", "limit_up", "limit_down",
+        ]]
+
+    def quote(self, symbol: str) -> dict[str, float | str] | None:
+        """Return the latest quote when the Tushare account exposes it.
+
+        ``realtime_quote`` is permission-dependent.  A missing method or an
+        unavailable permission is deliberately reported as ``None`` so the
+        paper account can show its last known mark instead of fabricating a
+        real-time price.
+        """
+        client = self._client()
+        reader = next((getattr(client, name, None) for name in ("realtime_quote", "rt_k") if callable(getattr(client, name, None))), None)
+        if not callable(reader):
+            return None
+        try:
+            raw = reader(ts_code=symbol.strip().upper())
+        except Exception:
+            return None
+        if not isinstance(raw, pd.DataFrame) or raw.empty:
+            return None
+        row = raw.iloc[0].to_dict()
+        price = _first_float(row, ["price", "last", "latest", "close"])
+        if price is None or price <= 0:
+            return None
+        previous = _first_float(row, ["pre_close", "prev_close", "previous_close"])
+        change = _first_float(row, ["change"])
+        pct = _first_float(row, ["pct_chg", "change_pct"])
+        if change is None and previous is not None:
+            change = price - previous
+        if pct is None and previous:
+            pct = (price / previous - 1) * 100
+        return {
+            "latestClose": price,
+            "previousClose": previous or 0.0,
+            "change": change or 0.0,
+            "changePct": (pct or 0.0) / 100,
+            "open": _first_float(row, ["open"]) or price,
+            "high": _first_float(row, ["high"]) or price,
+            "low": _first_float(row, ["low"]) or price,
+            "volume": _first_float(row, ["vol", "volume"]) or 0.0,
+            "amount": _first_float(row, ["amount", "turnover"]) or 0.0,
+            "quoteAsOf": str(row.get("trade_time") or row.get("time") or ""),
+            "dataSource": "Tushare Pro realtime_quote",
+        }
+
+    def index_snapshot(self, index_codes: dict[str, str]) -> pd.DataFrame:
+        """Load the latest real index close/change from Tushare index_daily."""
+        client = self._client()
+        reader = getattr(client, "index_daily", None)
+        if not callable(reader):
+            raise RuntimeError("Tushare client does not expose index_daily")
+        end_date = date.today().strftime("%Y%m%d")
+        start_date = (date.today() - pd.Timedelta(days=30)).strftime("%Y%m%d")
+        rows: list[dict[str, object]] = []
+        for name, code in index_codes.items():
+            raw = reader(ts_code=code, start_date=start_date, end_date=end_date)
+            if not isinstance(raw, pd.DataFrame) or raw.empty:
+                continue
+            ordered = raw.sort_values("trade_date")
+            row = ordered.iloc[-1]
+            rows.append({
+                "name": name,
+                "price": float(row.get("close") or 0),
+                "pct": float(row.get("pct_chg") or 0),
+                "amount": float(row.get("amount") or 0) / 100000.0,
+            })
+        return pd.DataFrame(rows, columns=["name", "price", "pct", "amount"])
+
+    def industry_map(self) -> dict[str, str]:
+        """Load the point-in-time industry label used by portfolio limits."""
+        client = self._client()
+        reader = getattr(client, "stock_basic", None)
+        if not callable(reader):
+            return {}
+        try:
+            raw = reader(exchange="", list_status="L", fields="ts_code,industry")
+        except Exception:
+            return {}
+        if not isinstance(raw, pd.DataFrame) or raw.empty or "ts_code" not in raw.columns:
+            return {}
+        result: dict[str, str] = {}
+        for row in raw.to_dict("records"):
+            symbol = str(row.get("ts_code") or "").strip().upper()
+            industry = str(row.get("industry") or "").strip()
+            if symbol and industry:
+                result[symbol] = industry
+        return result
 
 
 @dataclass
@@ -454,6 +734,163 @@ class YahooUsStockProvider:
 
 
 @dataclass
+class FutuUsStockProvider:
+    """US market-data adapter for a separately running Futu OpenD gateway.
+
+    It deliberately has no Yahoo/Sina fallback: callers must know whether the
+    data they see is genuinely coming from the configured Futu OpenD session.
+    """
+
+    host: str | None = None
+    port: int | None = None
+    context_factory: Callable[[str, int], object] | None = None
+    api: object | None = None
+    name: str = "futu_opend"
+
+    def __post_init__(self) -> None:
+        self.host = (self.host if self.host is not None else os.getenv("FUTU_OPEND_HOST", "")).strip()
+        configured_port = self.port if self.port is not None else os.getenv("FUTU_OPEND_PORT", "11111")
+        try:
+            self.port = int(configured_port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("FUTU_OPEND_PORT must be an integer") from exc
+        if not self.host:
+            raise RuntimeError("FUTU_OPEND_HOST is not configured")
+
+    def _api(self) -> object:
+        if self.api is not None:
+            return self.api
+        try:
+            import futu  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError("futu-api is not installed. Install the data extras with `pip install .[data]`.") from exc
+        return futu
+
+    def _context(self) -> object:
+        if self.context_factory is not None:
+            return self.context_factory(str(self.host), int(self.port))
+        return self._api().OpenQuoteContext(host=str(self.host), port=int(self.port))
+
+    @staticmethod
+    def _ticker(symbol: str) -> str:
+        return symbol.strip().upper().replace(" ", "").removeprefix("US.")
+
+    @staticmethod
+    def _close(context: object) -> None:
+        closer = getattr(context, "close", None)
+        if callable(closer):
+            closer()
+
+    def daily_bars(self, symbol: str, start: str, end: str) -> pd.DataFrame:
+        api = self._api()
+        ticker = self._ticker(symbol)
+        context = self._context()
+        pages: list[pd.DataFrame] = []
+        page_key: object | None = None
+        try:
+            while True:
+                ret, data, page_key = context.request_history_kline(
+                    f"US.{ticker}", start=start, end=end, ktype=api.KLType.K_DAY,
+                    autype=api.AuType.QFQ, max_count=1000, page_req_key=page_key,
+                )
+                if ret != api.RET_OK:
+                    raise RuntimeError(f"Futu OpenD historical K-line request failed: {data}")
+                if isinstance(data, pd.DataFrame) and not data.empty:
+                    pages.append(data)
+                if page_key is None:
+                    break
+        finally:
+            self._close(context)
+        if not pages:
+            return YahooUsStockProvider._empty_bars()
+        raw = pd.concat(pages, ignore_index=True)
+        if "time_key" not in raw.columns or "close" not in raw.columns:
+            raise RuntimeError("Futu OpenD returned K-lines without time_key or close")
+        close = pd.to_numeric(raw["close"], errors="coerce")
+        bars = pd.DataFrame({
+            "symbol": ticker, "trade_date": pd.to_datetime(raw["time_key"]).dt.date,
+            "open": pd.to_numeric(raw.get("open", close), errors="coerce"),
+            "high": pd.to_numeric(raw.get("high", close), errors="coerce"),
+            "low": pd.to_numeric(raw.get("low", close), errors="coerce"),
+            "close": close, "volume": pd.to_numeric(raw.get("volume", 0), errors="coerce").fillna(0),
+            "amount": pd.to_numeric(raw.get("turnover", 0), errors="coerce").fillna(0),
+            "adj_factor": None, "is_suspended": False, "limit_up": None, "limit_down": None,
+        })
+        bars.loc[bars["amount"] == 0, "amount"] = bars["close"] * bars["volume"]
+        return bars.dropna(subset=["close"]).drop_duplicates("trade_date", keep="last").sort_values("trade_date").reset_index(drop=True)
+
+    def quote(self, symbol: str) -> dict[str, float | str] | None:
+        api = self._api()
+        ticker = self._ticker(symbol)
+        context = self._context()
+        try:
+            ret, message = context.subscribe([f"US.{ticker}"], [api.SubType.QUOTE], subscribe_push=False)
+            if ret != api.RET_OK:
+                raise RuntimeError(f"Futu OpenD quote subscription failed: {message}")
+            ret, data = context.get_stock_quote([f"US.{ticker}"])
+            if ret != api.RET_OK or not isinstance(data, pd.DataFrame) or data.empty:
+                return None
+        finally:
+            self._close(context)
+        row = data.iloc[0].to_dict()
+        latest = _first_float(row, ["last_price"])
+        previous = _first_float(row, ["prev_close_price"])
+        if latest is None:
+            return None
+        volume = _first_float(row, ["volume"]) or 0.0
+        return {
+            "latestClose": round(latest, 4), "previousClose": round(previous or 0.0, 4),
+            "change": round(latest - (previous or latest), 4),
+            "changePct": round((latest / previous - 1), 6) if previous else 0.0,
+            "high": round(_first_float(row, ["high_price"]) or latest, 4),
+            "low": round(_first_float(row, ["low_price"]) or latest, 4),
+            "volume": float(volume), "amount": float(_first_float(row, ["turnover"]) or latest * volume),
+            "name": str(row.get("name") or ticker), "currency": "USD",
+            "asOf": str(row.get("data_time") or row.get("update_time") or ""),
+        }
+
+    def intraday_bars(self, symbol: str, frequency: str, count: int = 480) -> pd.DataFrame:
+        api = self._api()
+        ticker = self._ticker(symbol)
+        mapping = {
+            "1m": (api.KLType.K_1M, api.SubType.K_1M),
+            "5m": (api.KLType.K_5M, api.SubType.K_5M),
+            "15m": (api.KLType.K_15M, api.SubType.K_15M),
+            "30m": (api.KLType.K_30M, api.SubType.K_30M),
+            "60m": (api.KLType.K_60M, api.SubType.K_60M),
+        }
+        if frequency not in mapping:
+            raise ValueError(f"Unsupported Futu intraday frequency: {frequency}")
+        ktype, subtype = mapping[frequency]
+        code = f"US.{ticker}"
+        context = self._context()
+        try:
+            ret, message = context.subscribe([code], [subtype], subscribe_push=False, extended_time=True)
+            if ret != api.RET_OK:
+                raise RuntimeError(f"Futu OpenD K-line subscription failed: {message}")
+            ret, raw = context.get_cur_kline(code, num=max(1, min(int(count), 1000)), ktype=ktype, autype=api.AuType.QFQ)
+            if ret != api.RET_OK:
+                raise RuntimeError(f"Futu OpenD intraday K-line request failed: {raw}")
+        finally:
+            self._close(context)
+        if not isinstance(raw, pd.DataFrame) or raw.empty:
+            return self._empty_bars()
+        close = pd.to_numeric(raw.get("close"), errors="coerce")
+        frame = pd.DataFrame({
+            "symbol": ticker,
+            "trade_date": raw.get("time_key").astype(str),
+            "open": pd.to_numeric(raw.get("open", close), errors="coerce"),
+            "high": pd.to_numeric(raw.get("high", close), errors="coerce"),
+            "low": pd.to_numeric(raw.get("low", close), errors="coerce"),
+            "close": close,
+            "volume": pd.to_numeric(raw.get("volume", 0), errors="coerce").fillna(0),
+            "amount": pd.to_numeric(raw.get("turnover", 0), errors="coerce").fillna(0),
+        })
+        frame.loc[frame["amount"] == 0, "amount"] = frame["close"] * frame["volume"]
+        return frame.dropna(subset=["close"]).drop_duplicates("trade_date", keep="last").reset_index(drop=True)
+
+
+@dataclass
 class GlobalStockDataProvider:
     session: object | None = None
     yahoo_provider: MarketDataProvider | None = None
@@ -680,7 +1117,12 @@ def _first_float(row: dict, keys: list[str]) -> float | None:
     return None
 
 
-def normalize_ths_financial_api_daily_bars(raw: list[dict], requested_symbol: str) -> pd.DataFrame:
+def normalize_ths_financial_api_daily_bars(
+    raw: list[dict],
+    requested_symbol: str,
+    *,
+    adjustment: str = "unknown",
+) -> pd.DataFrame:
     if not raw:
         return pd.DataFrame(
             columns=[
@@ -696,6 +1138,12 @@ def normalize_ths_financial_api_daily_bars(raw: list[dict], requested_symbol: st
                 "is_suspended",
                 "limit_up",
                 "limit_down",
+                "price_adjustment",
+                "suspension_source",
+                "previous_close",
+                "limit_rate",
+                "limit_source",
+                "is_inferred",
             ]
         )
 
@@ -713,12 +1161,36 @@ def normalize_ths_financial_api_daily_bars(raw: list[dict], requested_symbol: st
     if "symbol" not in df.columns:
         df["symbol"] = requested_symbol
     if "trade_date" not in df.columns and "date_ms" in df.columns:
-        df["trade_date"] = pd.to_datetime(df["date_ms"], unit="ms").dt.date
+        # Fuyao encodes an A-share trading date as the epoch for midnight in
+        # Asia/Shanghai (16:00 UTC on the previous calendar day).  Taking the
+        # naive UTC date shifts every bar back one day and can turn Monday bars
+        # into Sunday bars, which also makes the paper worker report stale data.
+        df["trade_date"] = (
+            pd.to_datetime(df["date_ms"], unit="ms", utc=True)
+            .dt.tz_convert("Asia/Shanghai")
+            .dt.date
+        )
     else:
         df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
-    for col in ["adj_factor", "is_suspended", "limit_up", "limit_down"]:
+    if "adj_factor" not in df.columns:
+        df["adj_factor"] = None
+
+    suspension_was_supplied = "is_suspended" in df.columns
+    if not suspension_was_supplied:
+        # The historical endpoint does not expose suspension status.  Keep the
+        # value unknown instead of turning missing data into a false fact.
+        df["is_suspended"] = pd.Series(pd.NA, index=df.index, dtype="boolean")
+    df["suspension_source"] = "provider" if suspension_was_supplied else "unavailable"
+
+    for col in ["limit_up", "limit_down"]:
         if col not in df.columns:
-            df[col] = False if col == "is_suspended" else None
+            df[col] = None
+    explicit_limits = df["limit_up"].notna() & df["limit_down"].notna()
+    df["price_adjustment"] = adjustment
+    df["previous_close"] = None
+    df["limit_rate"] = None
+    df["limit_source"] = explicit_limits.map({True: "provider", False: "unavailable"})
+    df["is_inferred"] = False
     return df[
         [
             "symbol",
@@ -733,6 +1205,12 @@ def normalize_ths_financial_api_daily_bars(raw: list[dict], requested_symbol: st
             "is_suspended",
             "limit_up",
             "limit_down",
+            "price_adjustment",
+            "suspension_source",
+            "previous_close",
+            "limit_rate",
+            "limit_source",
+            "is_inferred",
         ]
     ].sort_values("trade_date")
 
@@ -822,7 +1300,11 @@ class ThsFinancialApiProvider:
                 "adjust": self.adjust,
             },
         )
-        return normalize_ths_financial_api_daily_bars(data.get("item", []), requested_symbol=symbol)
+        return normalize_ths_financial_api_daily_bars(
+            data.get("item", []),
+            requested_symbol=symbol,
+            adjustment=self.adjust,
+        )
 
     def index_snapshot(self, index_codes: dict[str, str]) -> pd.DataFrame:
         data = self._get(
@@ -830,6 +1312,66 @@ class ThsFinancialApiProvider:
             {"thscodes": ",".join(index_codes.values())},
         )
         return normalize_ths_index_snapshot(data.get("item", []), index_codes)
+
+    def quote(self, symbol: str) -> dict[str, float | str] | None:
+        """Return the latest THS snapshot for one A-share symbol.
+
+        The upstream snapshot is a point-in-time quote, not a minute/tick
+        stream.  Keep missing fields as unavailable rather than fabricating
+        values; callers can then retain the ledger's last mark safely.
+        """
+        normalized = symbol.strip().upper()
+        if not normalized:
+            return None
+        data = self._get(
+            "/api/a-share/prices/snapshot",
+            {"thscodes": normalized},
+        )
+        item = next(
+            (row for row in data.get("item", []) if str(row.get("thscode") or "").upper() == normalized),
+            None,
+        )
+        if not isinstance(item, dict):
+            return None
+
+        def number(*keys: str) -> float | None:
+            for key in keys:
+                value = item.get(key)
+                if value is None or value == "":
+                    continue
+                try:
+                    parsed = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if pd.notna(parsed):
+                    return parsed
+            return None
+
+        latest = number("last_price", "price", "latest")
+        if latest is None or latest <= 0:
+            return None
+        previous = number("prev_price", "previous_close", "pre_close")
+        change = number("price_change", "change")
+        change_pct = number("price_change_ratio_pct", "change_pct", "pct_chg")
+        if change is None and previous is not None:
+            change = latest - previous
+        if change_pct is None and previous:
+            change_pct = (latest / previous - 1) * 100
+        timestamp = data.get("timestamp")
+        quote_as_of = str(timestamp) if timestamp is not None else ""
+        return {
+            "latestClose": latest,
+            "previousClose": previous or 0.0,
+            "change": change or 0.0,
+            "changePct": (change_pct or 0.0) / 100,
+            "open": number("open_price", "open") or latest,
+            "high": number("high_price", "high") or latest,
+            "low": number("low_price", "low") or latest,
+            "volume": number("volume", "vol") or 0.0,
+            "amount": number("turnover", "amount") or 0.0,
+            "quoteAsOf": quote_as_of,
+            "dataSource": "THS Financial API snapshot",
+        }
 
     def tickers_list(self, limit: int = 10000, offset: int = 0) -> list[dict]:
         data = self._get(
@@ -857,11 +1399,47 @@ class ThsFinancialApiProvider:
         return data.get("item", [])
 
     def market_snapshot_page(self, limit: int = 100, offset: int = 0) -> list[dict]:
+        return self.market_snapshot_data(limit=limit, offset=offset).get("item", [])
+
+    def market_snapshot_data(self, limit: int = 100, offset: int = 0) -> dict:
+        """Return the snapshot envelope data, retaining timestamp and total."""
         data = self._get(
             "/api/a-share/prices/snapshot",
             {"limit": limit, "offset": offset},
         )
-        return data.get("item", [])
+        return data
+
+    def all_market_snapshot(self, page_size: int = 1000, max_pages: int = 10) -> dict:
+        """Bounded pagination for the current all-market snapshot."""
+        rows: list[dict] = []
+        timestamp: int | None = None
+        total: int | None = None
+        for page in range(max_pages):
+            data = self.market_snapshot_data(limit=page_size, offset=page * page_size)
+            chunk = data.get("item", [])
+            if timestamp is None and data.get("timestamp") is not None:
+                timestamp = int(data["timestamp"])
+            if total is None and data.get("total") is not None:
+                total = int(data["total"])
+            if not chunk:
+                break
+            rows.extend(chunk)
+            if len(chunk) < page_size or (total is not None and len(rows) >= total):
+                break
+        reported_total = total if total is not None else len(rows)
+        return {"timestamp": timestamp, "total": reported_total, "complete": len(rows) >= reported_total, "item": rows}
+
+    def trading_days(self) -> list[date]:
+        data = self._get("/api/a-share/calendar/trading-days", {})
+        days: list[date] = []
+        for item in data.get("item", []):
+            raw = str(item.get("date") or "").strip()
+            if raw:
+                try:
+                    days.append(datetime.strptime(raw, "%Y%m%d").date())
+                except ValueError:
+                    continue
+        return sorted(set(days))
 
 
 @dataclass
@@ -909,7 +1487,7 @@ def create_market_data_provider(
     if provider_name == DataProviderName.GLOBAL_STOCK:
         return GlobalStockDataProvider()
     if provider_name == DataProviderName.US_STOCK:
-        return YahooUsStockProvider()
+        return FutuUsStockProvider()
     raise ValueError(f"Unsupported data provider: {name}")
 
 

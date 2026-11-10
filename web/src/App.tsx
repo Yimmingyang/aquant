@@ -1,3 +1,11 @@
+import "./CnPaperLayout.css";
+import { describePaperOrder, PaperOrderExplanation } from "./PaperOrderExplanation";
+import "./CnStrategyLab.css";
+import { CnStrategyLab } from "./CnStrategyLab";
+import { FourManagerWorkbench } from "./FourManagerWorkbench";
+import { AuxiliaryResearchPanel } from "./AuxiliaryResearchPanel";
+import { USPaperTerminal } from "./USPaperTerminal";
+import { USStrategyCenter } from "./USStrategyCenter";
 import {
   Activity,
   BookOpenText,
@@ -29,6 +37,27 @@ type HotStock = {
   price: number;
   pct: number;
   amount: number;
+};
+
+type USQuantRow = {
+  symbol: string;
+  name: string;
+  latestClose: number;
+  changePct: number;
+  score: number;
+  signal: string;
+  asOf?: string;
+  strategies?: Array<{ strategy: string; oosReturn: number; maxDrawdown: number; position: number; action: string }>;
+};
+
+type USQuantBoard = {
+  status: string;
+  items: USQuantRow[];
+  dataSource?: string;
+  updatedAt?: number;
+  maxPrice?: number;
+  methodology?: string;
+  paperOnly?: boolean;
 };
 
 type Strategy = {
@@ -114,6 +143,14 @@ type BarsPayload = {
 };
 
 type StrategyAnalysis = {
+  logic_steps?: { label: string; passed: boolean; value: string | number; rule: string }[];
+  score?: number | null;
+  score_available?: boolean;
+  components?: Record<string, number>;
+  unavailable?: Record<string, string>;
+  sources?: { repository: string; commit: string }[];
+  price_chart?: { date: string; close: number }[];
+  overlap_notice?: string;
   symbol: string;
   strategy: string;
   action: string;
@@ -231,32 +268,17 @@ type BacktestPayload = {
   strategyParameterVersion?: string;
   dataVersion?: string;
   adjustmentVersion?: string;
+  engine?: string;
+  strategyDescription?: string;
+  testSpec?: {
+    signal_and_fill?: { signal?: string; fill?: string; lookahead?: string };
+    costs?: { commission_rate?: number; slippage_rate?: number; stamp_duty_rate?: number };
+    validation?: { split?: string; parameters?: string; stress?: string };
+  };
+  validation?: { inSample?: { totalReturn?: number; maxDrawdown?: number }; outOfSample?: { totalReturn?: number; maxDrawdown?: number } };
+  stress?: { costs2xTotalReturn?: number | null; costs2xMaxDrawdown?: number | null };
   equity: { date: string; equity: number; drawdown: number; position: number }[];
   trades: { date: string; action: string; close: number }[];
-};
-
-type SignalSnapshot = {
-  id: number;
-  symbol: string;
-  signal_date: string;
-  action_code: string;
-  opportunity_score?: number | null;
-  short_score?: number | null;
-  trend_score?: number | null;
-  risk_score?: number | null;
-  confidence_score?: number | null;
-  passed_conditions: string[];
-  failed_conditions: string[];
-  risk_tags: string[];
-  data_source: string;
-  data_as_of: string;
-  strategy_version: string;
-  parameter_version: string;
-  outcomes: { horizon_days: number; future_return?: number | null; max_adverse_excursion?: number | null }[];
-};
-
-type ModelStatusPayload = {
-  model: { status: string; sample_count?: number; required_samples?: number; metrics?: { direction_accuracy?: number; mse?: number } };
 };
 
 type OptimizerPayload = {
@@ -289,6 +311,103 @@ type AccountPayload = {
   items: Account[];
 };
 
+type PaperOrder = {
+  execution_time_display?:string|null;
+  recorded_time_display?:string|null;
+  quote_time_display?:string|null;
+  id: number;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  signal_date: string;
+  status: "planned" | "pending" | "filled" | "rejected" | "cancelled" | "canceled";
+  requested_price?: number | null;
+  fill_price?: number | null;
+  stop_loss_price?: number | null;
+  take_profit_price?: number | null;
+  strategy_name?: string | null;
+  reason: string;
+  rejection_reason?: string | null;
+  fill_trade_date?: string | null;
+  commission?: number | null;
+  stamp_duty?: number | null;
+  notional?: number | null;
+};
+
+type PaperCandidate = {
+  trade_date: string;
+  symbol: string;
+  selection_rank: number;
+  selection_score: number;
+  strategy_name: string;
+  action: string;
+  selected: number;
+  stop_loss_price?: number | null;
+  take_profit_price?: number | null;
+  reason: string;
+  strategy_votes?: { strategy: string; score: number; reason?: string }[];
+};
+
+type PaperRun = {
+  trade_date: string;
+  status: string;
+  message: string;
+  started_at?: string | null;
+  attempt_count?: number | null;
+  completed_at?: string | null;
+};
+
+type PaperUniverse = {
+  trade_date: string;
+  rule_version: string;
+  metadata_source: string;
+  snapshot_ready_at?: string | null;
+  base_count: number;
+  eligible_count: number;
+  history_limit: number;
+  request_budget: number;
+  rows: {
+    symbol: string;
+    name: string;
+    exchange: string;
+    industry?: string | null;
+    rank?: number | null;
+    turnover: number;
+    volume: number;
+    eligible: number;
+    selected: number;
+    reason: string;
+  }[];
+};
+
+type PaperTradingPayload = {
+  symbol_names?: Record<string, string>;
+  decision_monitor?: {governance_enabled?:boolean;portfolio_guard?:{activated_at:string;high_water:number;equity:number;drawdown:number;threshold:number;latched:boolean;reason:string;checked_at:string}|null;portfolio_guard_observation?:{allowed:boolean;reason:string;missing_symbols?:string[]}|null;strategy_roles?:Record<string,string>;intraday_project?:{status:string;orders_created:number;observed_coverage:string};skill_experiment?:{version:string;as_of:string;validation_status:string;arbitration?:{symbol:string;owner?:string;observer_conflicts:number;primary_intent:string}[];variants:Record<string,{ranking:string[];weight_caps?:Record<string,number|null>}>}|null;events?:{status:string;checked_at:string;verified_documents:number;scanned_symbols:string[];items:{id:string;symbol:string;name?:string;title:string;url:string;document_status:string;impact_status:string;available_at:string;sha256?:string;page_count?:number;excerpts?:{page:number;text:string;statement_type:string}[]}[]};policy: string; aggregate_limit: number; limits: Record<string,number>; usage_cny: Record<string,number>; tushare?: {status?:string;checked_at?:string;source_time?:string;items?:unknown[]}; checks: {order_id:number;symbol:string;signal_date:string;observed_at:string;source_time:string;quoted_price:number;decision:string}[]; intraday?: {status?:string; checked_at?:string}; news?: {status?:string;checked_at?:string;fetched_at?:string;current_page_count?:number;sources?:Record<string,{status?:string;checked_at?:string;last_success_at?:string;latest_published_at?:string;count?:number}>;items?:{id:string;source?:string;related_stocks?:{symbol:string;name?:string}[];symbol?:string;title:string;url:string;published_date:string;published_at?:string|null;first_seen_at:string;fetched_at:string;triage:string}[]}};
+
+  account_kind?: "target_scenario" | "continuous_paper" | "active_target_paper";
+  automation?: { enabled: boolean; start_date: string; signal_after: string; execution: string };
+  account_description?: string;
+  github_skills?: { mode: string; engine: string; sources: { repository: string; commit: string }[]; latest: null | { created_at: string; mode: string; assessment: { phase?: string; captured_at?: string; requested?: number; loaded?: number; native_entry_allocations?: { symbol: string; score: number; strategy: string; target_weight: number }[]; as_of: string; input_hash: string; candidates: { symbol: string; eligible: boolean; score: number; target_weight: number; reasons: string[] }[] } }; review: { summary: { total_trades: number; total_pnl: number; win_rate: number }; fees: number } };
+  status: string;
+  mode: string;
+  account?: { initial_cash: number; cash: number };
+  metrics: { total_return: number; max_drawdown: number; sharpe: number };
+  configuration?: { automatic_contract?:{capital_policy?:{gross_cap:number;technology_cap:number;defense_cap:number};version:string;signal_period:string;execution:string;timezone:string;daily_after:string;intraday_windows:string[];drawdown_threshold:number;industry_max_symbols:number;strategies:{name:string;conditions:string;stop_loss_pct:number;take_profit_pct:number}[]};strategy: string; execution: string; stop_loss_pct: number; take_profit_pct: number; max_holdings: number; strategy_policy?: Record<string, { stop_loss_pct: number; take_profit_pct: number }>; available_strategies?: string[]; execution_strategies?: string[]; enabled_strategies?: string[] };
+  strategy_results?: { strategy: string; enabled: boolean; score: number; candidate_count: number; selected_count: number; position_count: number; execution_supported?: boolean }[];
+  combined_strategy?: { score: number; result: string; trade_date?: string | null; voting_strategy_count?: number };
+  quote_status?: { enabled: boolean; available: boolean; source: string; refreshed_at?: number | null };
+  position_overview?: { name?: string | null; symbol: string; exchange?: string | null; strategy_name?: string | null }[];
+  positions: { symbol: string; name?: string | null; exchange?: string | null; quantity: number; available_quantity: number; cost_basis: number; last_price: number; price_as_of?: string | null; price_source?: string | null; stop_loss_price?: number | null; take_profit_price?: number | null; strategy_name?: string | null }[];
+  candidates: PaperCandidate[];
+  orders: PaperOrder[];
+  equity: { trade_date: string; equity: number }[];
+  fill_count: number;
+  total_fees: number;
+  runs?: PaperRun[];
+  universe?: PaperUniverse | null;
+  last_run?: PaperRun | null;
+};
+
 type AuthState = {
   token: string;
   account: Account | null;
@@ -308,11 +427,12 @@ type NavItem = {
 };
 
 const navItems: NavItem[] = [
+  { id: "opend-live", label: "美股行情终端", icon: Activity, group: "行情终端" },
   { id: "dashboard", label: "仪表盘", icon: LayoutDashboard, group: "行情终端" },
+  { id: "paper", label: "自动纸面交易", icon: Activity, group: "研究工具" },
   { id: "data", label: "数据中心", icon: Database, group: "行情终端" },
   { id: "screener", label: "股票筛选器", icon: Search, group: "研究工具" },
   { id: "strategy", label: "策略中心", icon: Sparkles, group: "研究工具" },
-  { id: "signals", label: "信号复盘", icon: Activity, group: "研究工具" },
   { id: "backtest", label: "回测系统", icon: LineChart, group: "研究工具" },
   { id: "portfolio", label: "持仓管理", icon: BriefcaseBusiness, group: "账号实验室", authOnly: true },
   { id: "risk", label: "风险控制", icon: ShieldAlert, group: "账号实验室", authOnly: true },
@@ -349,9 +469,24 @@ function requestJson(path: string, headers?: Record<string, string>) {
   const existing = _apiInflight.get(requestKey);
   if (existing) return existing;
   const request = fetch(path, { headers })
-    .then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json();
+    .then(async (response) => {
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = typeof payload?.message === "string"
+          ? payload.message
+          : response.status === 401
+            ? "请先登录后使用；如果已经登录，请重新登录。"
+            : response.status === 403
+              ? "当前账号没有访问权限。"
+              : `请求失败（HTTP ${response.status}）`;
+        if (response.status === 401 && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("aquant-auth-expired", { detail: message }));
+        }
+        const error = new Error(message) as Error & { status?: number };
+        error.status = response.status;
+        throw error;
+      }
+      return payload;
     })
     .finally(() => {
       if (_apiInflight.get(requestKey) === request) _apiInflight.delete(requestKey);
@@ -364,6 +499,7 @@ function apiCacheTtl(path: string) {
   if (path.includes("/api/strategies")) return 600_000;
   if (path.includes("/api/hot-stocks")) return 30_000;
   if (path.includes("/api/market-overview")) return 14_000;
+  if (path.includes("/api/us-quant/board")) return 120_000;
   if (path.includes("/api/bars")) return 55_000;
   if (path.includes("/api/symbol-search")) return 55_000;
   return 55_000;
@@ -383,8 +519,7 @@ function prewarmCache(token: string, market: string) {
   const paths = [
     withMarket(apiPath("/api/market-overview"), market),
     withMarket(apiPath("/api/hot-stocks"), market),
-    apiPath("/api/strategies"),
-    apiPath("/api/portfolio-summary"),
+    ...(market === "us" ? [] : [apiPath("/api/strategies"), apiPath("/api/portfolio-summary")]),
   ];
   paths.forEach((path) => {
     if (readApiCache<unknown>(path)) return;
@@ -394,7 +529,7 @@ function prewarmCache(token: string, market: string) {
       })
       .catch(() => undefined);
   });
-  if (token) {
+  if (token && market !== "us") {
     const holdingsPath = apiPath("/api/holdings");
     requestJson(holdingsPath, { Authorization: `Bearer ${token}` })
       .then((payload) => {
@@ -508,14 +643,39 @@ function useAuthedApi<T>(path: string, fallback: T, token: string, reloadKey = 0
   return { data, setData, loading, error };
 }
 
+function safeStorageRead(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function safeStoredAccount(): Account | null {
+  try {
+    const raw = safeStorageRead("aquant_account");
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" && typeof parsed.username === "string" && typeof parsed.role === "string" ? parsed as Account : null;
+  } catch { return null; }
+}
+
 function useAuth(): AuthState {
-  const [token, setToken] = useState(() => localStorage.getItem("aquant_token") || "");
+  const [token, setToken] = useState(() => safeStorageRead("aquant_token") || "");
   const [account, setAccount] = useState<Account | null>(() => {
-    const raw = localStorage.getItem("aquant_account");
-    return raw ? (JSON.parse(raw) as Account) : null;
+    return safeStoredAccount();
   });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const onAuthExpired = (event: Event) => {
+      const detail = event instanceof CustomEvent && typeof event.detail === "string"
+        ? event.detail
+        : "请先登录后使用；如果已经登录，请重新登录。";
+      localStorage.removeItem("aquant_token");
+      localStorage.removeItem("aquant_account");
+      setToken("");
+      setAccount(null);
+      setMessage(detail);
+    };
+    window.addEventListener("aquant-auth-expired", onAuthExpired);
+    return () => window.removeEventListener("aquant-auth-expired", onAuthExpired);
+  }, []);
 
   async function login(username: string, password: string) {
     setBusy(true);
@@ -840,6 +1000,18 @@ function DataCenterV2({ market }: { market: string }) {
   );
 }
 
+function SkillLogic({ result }: { result: any }) {
+  if (!result.logic_steps?.length) return null;
+  return <div className="engine-summary">
+    <div className="engine-header"><strong>策略判断过程</strong><span className="status-pill">截至 {result.data_as_of || "--"} · 固定规则</span></div>
+    <div className="engine-score-grid">{Object.entries(result.components || {}).map(([name,value]) => <Metric key={name} title={name === "momentum" ? "动量" : name === "low_vol" ? "低波动" : "量价技术"} value={cnNumber(Number(value),2)} hint="规则分 0–100" />)}</div>
+    <div className="condition-grid">{result.logic_steps.map((step: any,index: number) => <div key={`${step.label}-${index}`}><h4>{index + 1}. {step.label}</h4><span className={`condition ${step.passed ? "pass" : "fail"}`}>{step.passed ? "通过" : "未通过"} · {String(step.value)}</span><p>{step.rule}</p></div>)}</div>
+    {result.price_chart?.length ? <EquityLineChart values={result.price_chart.map((x:any) => x.close)} labels={result.price_chart.map((x:any) => x.date)} color="#23836f" /> : null}
+    <div className="panel-note">缺失并排除：{Object.keys(result.unavailable || {}).join("、")}。{result.overlap_notice || "组合分只汇总可用策略；不代表预测胜率。"}</div>
+    {result.sources?.map((source:any) => <div className="research-meta" key={source.repository}>{source.repository} · {source.commit.slice(0,12)}</div>)}
+  </div>;
+}
+
 function EngineSummary({ analysis }: { analysis: StrategyAnalysis }) {
   const score = (value: number | null | undefined) => value == null ? "--" : cnNumber(value, 1);
   const quality = analysis.data_quality?.status === "partial" ? "部分数据" : analysis.data_quality?.status === "ok" ? "已校验" : "待校验";
@@ -887,75 +1059,150 @@ function EngineSummary({ analysis }: { analysis: StrategyAnalysis }) {
   );
 }
 
-function StrategyCenterV2({ market }: { market: string }) {
-  const strategies = useApi<{ items: Strategy[] }>(apiPath("/api/strategies"), { items: [] });
+function StrategyCenterV2({ market, auth }: { market: string; auth: AuthState }) {
+  const strategies = useAuthedApi<{ items: Strategy[] }>(apiPath("/api/cn-strategy-lab/catalog"), { items: [] }, auth.token);
   const [query, setQuery] = useState("平安银行");
+  const [combinationQuery, setCombinationQuery] = useState("");
+  const [selectedStocks, setSelectedStocks] = useState<SearchItem[]>([]);
   const [symbol, setSymbol] = useState("000001.SZ");
-  const [strategy, setStrategy] = useState("双均线趋势策略");
+  const [strategy, setStrategy] = useState("A股趋势动量策略");
+  const [selectedStrategies, setSelectedStrategies] = useState<string[]>(["A股趋势动量策略", "突破策略", "放量趋势策略"]);
+  const [strategyMessage, setStrategyMessage] = useState("");
   const [analysisPath, setAnalysisPath] = useState("");
+  const [combinationPath, setCombinationPath] = useState("");
   const [consensusPath, setConsensusPath] = useState("");
-  const analysis = useApi<StrategyAnalysis | Record<string, never>>(analysisPath || apiPath("/api/strategies"), {});
-  const consensus = useApi<ConsensusPayload | Record<string, never>>(consensusPath || apiPath("/api/strategies"), {});
+  const [researchRefresh, setResearchRefresh] = useState(0);
+  const analysis = useApi<StrategyAnalysis | Record<string, never>>(analysisPath, {}, researchRefresh);
+  // Keep the research result empty until the user explicitly runs a combination.
+  // Falling back to /api/strategies here made the catalog look like a result set
+  // and rendered a page full of empty score cards on first load.
+  const combination = useApi<any>(combinationPath, { status: "idle", items: [], strategies: [] }, researchRefresh);
+  const consensus = useApi<ConsensusPayload | Record<string, never>>(consensusPath, {});
+
+  useEffect(() => {
+    if (strategy && !selectedStrategies.includes(strategy)) {
+      setSelectedStrategies((current) => current.length ? current : [strategy]);
+    }
+  }, [strategy]);
+
+  const toggleStrategy = (name: string) => {
+    setSelectedStrategies((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
+  };
+
+  function addCombinationStock(item: SearchItem) {
+    setSelectedStocks((current) => current.some((entry) => entry.symbol === item.symbol) ? current : [...current, item]);
+    setCombinationQuery("");
+  }
+
+  function removeCombinationStock(symbolToRemove: string) {
+    setSelectedStocks((current) => current.filter((item) => item.symbol !== symbolToRemove));
+  }
+
+  function runCombination() {
+    if (!selectedStocks.length) {
+      setStrategyMessage("请先选择至少一只股票。");
+      return;
+    }
+    if (!selectedStrategies.length) {
+      setStrategyMessage("请至少选择一个策略。");
+      return;
+    }
+    setStrategyMessage("");
+    setResearchRefresh((value) => value + 1);
+    setCombinationPath(withMarket(`${apiPath("/api/strategy-combination")}?symbols=${encodeURIComponent(selectedStocks.map((item) => item.symbol).join(","))}&strategies=${encodeURIComponent(selectedStrategies.join(","))}`, market));
+  }
 
   function runStrategy() {
+    setResearchRefresh((value) => value + 1);
     setAnalysisPath(withMarket(`${apiPath("/api/strategy-analysis")}?symbol=${encodeURIComponent(symbol)}&strategy=${encodeURIComponent(strategy)}`, market));
     setConsensusPath(
       market === "us" ? withMarket(`${apiPath("/api/consensus")}?symbol=${encodeURIComponent(symbol)}&days=220`, market) : "",
     );
   }
 
+  const availableStrategies = strategies.data.items.map((item) => item.name);
+  const enabledCount = selectedStrategies.length;
+
   return (
-    <section className="stack">
-      <Panel title="策略应用">
-        <SingleStockPicker
-          value={query}
-          onChange={setQuery}
-          onSelect={(item) => {
-            setSymbol(item.symbol);
-            setQuery(normalizeSearchDisplay(item));
-          }}
-          placeholder="输入代码或名称，选择要运行策略的股票"
-          buttonLabel="搜索"
-          market={market}
-        />
-        <div className="strategy-form">
-          <select value={strategy} onChange={(event) => setStrategy(event.target.value)}>
-            {strategies.data.items.map((item) => (
-              <option key={item.name} value={item.name}>{strategyDisplayName(item)}</option>
-            ))}
-          </select>
-          <button onClick={runStrategy}>
-            运行策略
-          </button>
+    <section className="stack strategy-center cn-strategy-center">
+      <CnStrategyLab token={auth.token} onAddStock={(item) => addCombinationStock({ ...item, market: "A股" })} onSelectStrategy={setStrategy} />
+
+      <Panel title="手动组合研究（不影响自动纸面交易）" loading={combination.loading} error={combination.error}>
+        <div className="strategy-panel-intro">
+          <div><strong>从筛选结果加入股票，再选择组合策略</strong><span>也可以手动搜索添加；逐股对照规则、分数和结论。</span></div>
+          <span className="strategy-date">研究模式 · 不下单</span>
         </div>
-        {"action" in analysis.data ? (
-          <div className="analysis-card">
-            <strong>{analysis.data.action}</strong>
-            <span>{analysis.data.reason}</span>
-            <em>
-              {analysis.data.symbol} / {analysis.data.strategy}
-            </em>
+        <MultiStockPicker
+          query={combinationQuery}
+          onQueryChange={setCombinationQuery}
+          selected={selectedStocks}
+          onAdd={addCombinationStock}
+          onRemove={removeCombinationStock}
+          market={market}
+          buttonLabel="加入股票"
+        />
+        <div className="strategy-selector-grid strategy-center-grid">
+          {availableStrategies.map((name, index) => {
+            const scoredVotes = combination.data.status === "ok" ? (combination.data.items || []).flatMap((item: any) => item.strategies || []).filter((vote: any) => vote.strategy === name && vote.score_available !== false && typeof vote.score === "number" && Number.isFinite(vote.score)) : [];
+            const score = scoredVotes.length ? scoredVotes.reduce((total: number, vote: any) => total + vote.score, 0) / scoredVotes.length : null;
+            return <label className={`strategy-toggle-card strategy-card-${index % 4} ${selectedStrategies.includes(name) ? "selected" : ""}`} key={name}>
+              <input type="checkbox" checked={selectedStrategies.includes(name)} onChange={() => toggleStrategy(name)} />
+              <span className="strategy-card-body"><strong>{name}</strong><small>研究组合中的独立投票策略</small><i><b style={{ width: `${Math.min(100, Math.max(0, (score ?? 0)))}%` }} /></i></span>
+              <em>{score == null ? "--" : cnNumber(score, 2)}</em>
+            </label>;
+          })}
+        </div>
+        <div className="strategy-combined-summary strategy-center-summary">
+          <div className="combined-score"><span>组合研究</span><strong>{selectedStocks.length ? `${selectedStocks.length} 只股票` : "未选股票"}</strong><small>基于 {enabledCount || 0} 个研究策略</small></div>
+          <div><span>研究结论</span><strong>{combination.data.status === "ok" && combination.data.items?.length ? "已生成逐股结论" : "等待运行分析"}</strong><small>不会修改自动纸面账户</small></div>
+          <button onClick={runCombination} disabled={!selectedStocks.length || !selectedStrategies.length}>运行组合分析</button>
+        </div>
+        {strategyMessage ? <div className="panel-note">{strategyMessage}</div> : null}
+        <div className="panel-note">这里的筛选、单股分析和组合研究使用相同的策略规则；研究操作不会创建订单。</div>
+        {combination.data.status === "ok" && combination.data.items?.length ? <div className="combination-results-grid">{combination.data.items.map((item: any) => <article className="combination-result-card" key={item.symbol}><div className="combination-result-head"><strong>{selectedStocks.find((stock) => stock.symbol === item.symbol)?.name || item.symbol} · {item.symbol}</strong><span>{item.combined?.action || "继续观察"}</span><em>{item.combined?.score_available === false ? "--" : cnNumber(Number(item.combined?.score || 0), 2)}</em></div><div className="panel-note">有效评分 {item.combined?.scored_votes ?? item.combined?.total_votes} / {item.combined?.total_votes} · {item.combined?.overlap_notice}</div><div className="combination-votes">{(item.strategies || []).map((vote: any) => <section key={`${item.symbol}-${vote.strategy}`}><div><span>{vote.strategy}</span><strong>{vote.action}</strong><em>{vote.score_available === false ? "--" : cnNumber(Number(vote.score || 0), 2)}</em></div><details><summary>查看逻辑、输入和评分</summary><p>{vote.reason}</p><SkillLogic result={vote} /></details></section>)}</div></article>)}</div> : null}
+      </Panel>
+      <Panel title="单股策略实验台" loading={analysis.loading} error={analysis.error}>
+        <div className="strategy-lab-grid">
+          <div className="strategy-lab-controls">
+            <div className="section-kicker">STEP 01 · 选择标的</div>
+            <SingleStockPicker
+              value={query}
+              onChange={setQuery}
+              onSelect={(item) => {
+                setSymbol(item.symbol);
+                setQuery(normalizeSearchDisplay(item));
+              }}
+              placeholder="输入股票名称或代码"
+              buttonLabel="搜索"
+              market={market}
+            />
+            <div className="section-kicker">STEP 02 · 选择策略</div>
+            <div className="strategy-form strategy-lab-form">
+              <select value={strategy} onChange={(event) => setStrategy(event.target.value)}>
+                {strategies.data.items.map((item) => (
+                  <option key={item.name} value={item.name}>{strategyDisplayName(item)}</option>
+                ))}
+              </select>
+              <button onClick={runStrategy}>运行分析</button>
+            </div>
+            <div className="panel-note">基于真实日线数据生成信号，不会触发纸面账户交易。</div>
           </div>
-        ) : null}
-        {"action_code" in analysis.data ? <EngineSummary analysis={analysis.data as StrategyAnalysis} /> : null}
+          <div className="strategy-lab-result">
+            {"action" in analysis.data ? <div className="analysis-card"><strong>{analysis.data.action}</strong><span>{analysis.data.reason}</span><em>{analysis.data.symbol} / {analysis.data.strategy}</em></div> : <div className="strategy-lab-empty"><span>尚未运行分析</span><small>选择股票和策略后，结果会显示在这里</small></div>}
+            {"score" in analysis.data ? <div className="research-meta"><strong>策略规则分：{analysis.data.score_available === false || analysis.data.score == null ? "未提供" : cnNumber(analysis.data.score, 1)}</strong><span>数据截至 {analysis.data.data_as_of || "--"}</span><span>来源：{analysis.data.data_source || "--"}</span><span>评分不是预测胜率</span></div> : null}
+            <SkillLogic result={analysis.data} />
+          </div>
+        </div>
         {market === "us" && "counts" in consensus.data ? (
           <div className="analysis-card consensus-card">
             <strong>32策略共识：{consensus.data.action}</strong>
-            <span>
-              bull={consensus.data.counts.bull} / bear={consensus.data.counts.bear} / neutral={consensus.data.counts.neutral}，
-              评分 {consensus.data.score}，达到 28 票就是强买入或强卖出。
-            </span>
-            <div className="vote-grid">
-              {consensus.data.votes.slice(0, 32).map((vote) => (
-                <em key={vote.name} className={`vote-${vote.direction}`}>
-                  {vote.group} · {vote.name} · {vote.direction}: {vote.reason}
-                </em>
-              ))}
-            </div>
+            <span>bull={consensus.data.counts.bull} / bear={consensus.data.counts.bear} / neutral={consensus.data.counts.neutral}，评分 {consensus.data.score}。</span>
+            <div className="vote-grid">{consensus.data.votes.slice(0, 32).map((vote) => <em key={vote.name} className={`vote-${vote.direction}`}>{vote.group} · {vote.name} · {vote.direction}: {vote.reason}</em>)}</div>
           </div>
         ) : null}
       </Panel>
       <Panel title="策略库" loading={strategies.loading} error={strategies.error}>
+        <div className="panel-note">了解各策略的数据要求与条件，再加入独立研究组合。</div>
         <div className="strategy-list">
           {strategies.data.items.map((item) => (
             <article key={item.name}>
@@ -1005,7 +1252,7 @@ function ScreenerV2({ market }: { market: string }) {
         </button>
       </Panel>
       <Panel title="筛选结果" loading={payload.loading} error={payload.error}>
-        <table>
+        <div className="screener-result-scroll" role="region" aria-label="股票筛选结果，可横向滚动" tabIndex={0}><table className="screener-result-table">
           <thead>
             <tr>
               <th>机会分</th>
@@ -1036,77 +1283,11 @@ function ScreenerV2({ market }: { market: string }) {
                 <td>{cnNumber(item.latestClose)}</td>
                 <td className={item.changePct >= 0 ? "up" : "down"}>{signedPct(item.changePct)}</td>
                 <td>{item.signal}</td>
-                <td>{item.reason}</td>
+                <td className="screener-reason">{(item.reason || "").length > 100 ? <details className="screener-reason-details"><summary><span className="screener-reason-preview">{item.reason}</span><span className="screener-reason-expand">展开完整原因</span><span className="screener-reason-collapse">收起原因</span></summary><p>{item.reason}</p></details> : <span>{item.reason || "暂无原因"}</span>}</td>
               </tr>
             ))}
           </tbody>
-        </table>
-      </Panel>
-    </section>
-  );
-}
-
-function SignalReviewV2() {
-  const [symbol, setSymbol] = useState("");
-  const [path, setPath] = useState(apiPath("/api/research/signals?limit=50"));
-  const payload = useApi<{ items: SignalSnapshot[] }>(path, { items: [] });
-  const model = useApi<ModelStatusPayload>(apiPath("/api/research/model-status"), { model: { status: "not_trained" } });
-
-  function search() {
-    const query = symbol.trim().toUpperCase();
-    setPath(apiPath(`/api/research/signals?limit=50${query ? `&symbol=${encodeURIComponent(query)}` : ""}`));
-  }
-
-  return (
-    <section className="stack">
-      <Panel title="信号复盘">
-        <div className="panel-note">
-          {model.data.model.status === "candidate"
-            ? `候选模型已生成，样本 ${model.data.model.sample_count ?? 0} 条，仍需人工审核后才能进入评分链路。`
-            : `学习状态：已采集特征与真实结果，当前样本 ${model.data.model.sample_count ?? 0}/${model.data.model.required_samples ?? 200}，达到门槛后自动训练候选模型。`}
-        </div>
-        <div className="search-row">
-          <input value={symbol} onChange={(event) => setSymbol(event.target.value)} placeholder="输入股票代码，可留空查看全部" />
-          <button onClick={search}>查询</button>
-        </div>
-        <div className="panel-note">这里展示策略运行时保存的真实信号快照，不代表已经下单；后续结果会在交易日回填。</div>
-      </Panel>
-      <Panel title="历史信号" loading={payload.loading} error={payload.error}>
-        {payload.data.items.length === 0 ? <div className="empty-state">暂无信号记录，请先运行一次 A 股策略。</div> : (
-          <div className="signal-review-list">
-            {payload.data.items.map((item) => {
-              const outcome = item.outcomes[0];
-              return (
-                <article key={item.id} className="signal-review-item">
-                  <div className="signal-review-head">
-                    <div>
-                      <strong>{item.symbol}</strong>
-                      <span>{item.signal_date} · {item.action_code}</span>
-                    </div>
-                    <span className="status-pill">{item.data_source}</span>
-                  </div>
-                  <div className="signal-score-row">
-                    <span>机会 {cnNumber(item.opportunity_score ?? 0, 1)}</span>
-                    <span>短线 {cnNumber(item.short_score ?? 0, 1)}</span>
-                    <span>中线 {cnNumber(item.trend_score ?? 0, 1)}</span>
-                    <span>风险 {cnNumber(item.risk_score ?? 0, 1)}</span>
-                    <span>置信度 {cnNumber(item.confidence_score ?? 0, 1)}</span>
-                  </div>
-                  <div className="research-meta">
-                    <span>数据截至：{item.data_as_of}</span>
-                    <span>策略版本：{item.strategy_version}</span>
-                    <span>参数版本：{item.parameter_version}</span>
-                    {outcome ? <span>第 {outcome.horizon_days} 日收益：{pctDecimal(Number(outcome.future_return ?? 0))}</span> : <span>结果待回填</span>}
-                  </div>
-                  <div className="condition-grid">
-                    <div><h4>通过条件</h4>{item.passed_conditions.length ? item.passed_conditions.map((value) => <span className="condition pass" key={value}>{value}</span>) : <span className="condition muted">暂无</span>}</div>
-                    <div><h4>未通过 / 风险标签</h4>{item.failed_conditions.concat(item.risk_tags).length ? item.failed_conditions.concat(item.risk_tags).map((value) => <span className="condition fail" key={value}>{value}</span>) : <span className="condition muted">暂无</span>}</div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+        </table></div>
       </Panel>
     </section>
   );
@@ -1128,6 +1309,16 @@ function BacktestV2({ market }: { market: string }) {
   const optimizer = useApi<OptimizerPayload>(optimizerPath, { symbol: activeSymbol, results: [] });
   const curve = backtest.data.equity.slice(-60);
 
+  useEffect(() => {
+    if (market === "us") {
+      const usStrategy = strategies.data.items.find((item) => item.type === "美股量化");
+      if (usStrategy && !strategies.data.items.some((item) => item.name === strategy && item.type === "美股量化")) {
+        setStrategy(usStrategy.name);
+      }
+      if (activeSymbol.includes(".")) setActiveSymbol("AAPL");
+    }
+  }, [market, strategies.data.items, strategy, activeSymbol]);
+
   function addItem(item: SearchItem) {
     setSelected((current) => (current.some((entry) => entry.symbol === item.symbol) ? current : [...current, item]));
     setActiveSymbol(item.symbol);
@@ -1144,8 +1335,8 @@ function BacktestV2({ market }: { market: string }) {
 
   function run(symbol: string) {
     setActiveSymbol(symbol);
-    setBacktestPath(withMarket(`${apiPath("/api/backtest")}?symbol=${encodeURIComponent(symbol)}&strategy=${encodeURIComponent(strategy)}&days=${encodeURIComponent(days)}`, "cn"));
-    setOptimizerPath(withMarket(`${apiPath("/api/optimizer")}?symbol=${encodeURIComponent(symbol)}&days=${encodeURIComponent(days)}`, "cn"));
+    setBacktestPath(withMarket(`${apiPath("/api/backtest")}?symbol=${encodeURIComponent(symbol)}&strategy=${encodeURIComponent(strategy)}&days=${encodeURIComponent(days)}`, market));
+    setOptimizerPath(withMarket(`${apiPath("/api/optimizer")}?symbol=${encodeURIComponent(symbol)}&days=${encodeURIComponent(days)}`, market));
   }
 
   async function runBatch() {
@@ -1191,6 +1382,16 @@ function BacktestV2({ market }: { market: string }) {
             <span>超额收益：{pctDecimal(Number(backtest.data.metrics.excessReturn ?? 0))}</span>
             <span>估算成本：{cnNumber(Number(backtest.data.metrics.transactionCost ?? 0), 4)}</span>
             <span>策略版本：{backtest.data.strategyVersion || "--"}</span>
+          </div>
+        ) : null}
+        {market === "us" && backtest.data.testSpec ? (
+          <div className="research-meta backtest-meta us-quant-spec">
+            <span>引擎：{backtest.data.engine || "US paper research"}</span>
+            <span>信号：收盘计算 → 次日开盘成交</span>
+            <span>成本：佣金 {pctDecimal(Number(backtest.data.testSpec.costs?.commission_rate ?? 0))} + 滑点 {pctDecimal(Number(backtest.data.testSpec.costs?.slippage_rate ?? 0))}，印花税 0</span>
+            <span>验证：{backtest.data.testSpec.validation?.split || "70% IS / 30% OOS"}</span>
+            <span>OOS 收益：{pctDecimal(Number(backtest.data.validation?.outOfSample?.totalReturn ?? 0))}</span>
+            <span>2x 成本收益：{pctDecimal(Number(backtest.data.stress?.costs2xTotalReturn ?? 0))}</span>
           </div>
         ) : null}
         {selected.length > 0 ? (
@@ -1277,19 +1478,26 @@ function Shell() {
   const auth = useAuth();
   const [introAccepted, setIntroAccepted] = useState(() => {
     try {
-      return localStorage.getItem(INTRO_CONSENT_KEY) === "true";
+      return safeStorageRead(INTRO_CONSENT_KEY) === "true";
     } catch {
       return false;
     }
   });
-  const [active, setActive] = useState("dashboard");
-  const [market, setMarket] = useState<"a-share" | "us">("a-share");
+  const [active, setActive] = useState(() => {
+    const hash = window.location.hash;
+    return hash === "#watchlist" ? "opend-live" : hash === "#us-strategy" || hash === "#a-strategy" ? "strategy" : hash === "#us-backtest" ? "backtest" : (hash === "#a-paper" || hash === "#us-paper") ? "paper" : "dashboard";
+  });
+  const [market, setMarket] = useState<"a-share" | "us">(() => (window.location.hash === "#watchlist" || window.location.hash.startsWith("#us-")) ? "us" : "a-share");
+  const visibleNavItems = useMemo(
+    () => navItems.filter((item) => (item.id !== "admin" || auth.account?.role === "admin") && (item.id !== "opend-live" || market === "us")),
+    [auth.account?.role, market],
+  );
   const grouped = useMemo(() => {
-    return navItems.reduce<Record<string, NavItem[]>>((acc, item) => {
+    return visibleNavItems.reduce<Record<string, NavItem[]>>((acc, item) => {
       acc[item.group] = [...(acc[item.group] || []), item];
       return acc;
     }, {});
-  }, [auth.token]);
+  }, [visibleNavItems]);
   const activeLabel = navItems.find((item) => item.id === active)?.label ?? "仪表盘";
 
   useEffect(() => {
@@ -1312,12 +1520,12 @@ function Shell() {
         <div className="brand">
           <div className="brand-mark">AQ</div>
           <div>
-            <strong>AQuant</strong>
-            <span>A股研究终端</span>
+            <strong>望见 · AQuant</strong>
+            <span>A 股 / 美股研究终端</span>
           </div>
         </div>
         <div className="market-switch">
-          <button className={market === "a-share" ? "selected" : ""} onClick={() => setMarket("a-share")}>
+          <button className={market === "a-share" ? "selected" : ""} onClick={() => { setMarket("a-share"); if (active === "opend-live") setActive("dashboard"); }}>
             A股
           </button>
           <button className={market === "us" ? "selected" : ""} onClick={() => setMarket("us")}>
@@ -1337,6 +1545,9 @@ function Shell() {
           <div className="account-box muted">
             <strong>公开访客</strong>
             <span>登录后可用持仓、自选股、日记和后台</span>
+            <button className="primary-wide" onClick={() => setActive("login")}>
+              登录使用
+            </button>
           </div>
         )}
         <nav>
@@ -1377,7 +1588,7 @@ function Shell() {
         </header>
         <Content active={active} market={market} auth={auth} />
       </main>
-      <MobileNavV2 active={active} setActive={setActive} items={navItems} />
+      <MobileNavV2 active={active} setActive={setActive} items={visibleNavItems} />
     </div>
   );
 }
@@ -1390,7 +1601,7 @@ function IntroConsentModal({ onAccept }: { onAccept: () => void }) {
         <h2 id="intro-consent-title">使用说明</h2>
         <div className="intro-modal-body">
           <h3>1. 系统定位</h3>
-          <p>AQuant 只提供 A 股量化辅助分析，不自动下单、不代客交易。</p>
+          <p>AQuant 提供 A 股与美股量化辅助分析，不自动下单、不代客交易。</p>
 
           <h3>2. 数据与信号</h3>
           <p>行情、K 线、策略和回测依赖当前数据源，可能存在延迟、缺口或修正；请先查看数据源和更新时间。</p>
@@ -1474,6 +1685,7 @@ function IntradayCenter({ market }: { market: string }) {
           ))}
         </div>
         <div className="panel-note">{result.data.status === "ok" ? `真实数据 · ${result.data.dataSource}` : result.data.message}</div>
+        {result.data.coverage ? <div className="panel-note">{result.data.message} · 源时间 {result.data.source_time || "--"} · {result.data.freshness_status || "--"}</div> : null}
         {result.data.status === "ok" ? <CandlestickChart bars={result.data.bars ?? []} /> : <div className="empty-state">当前数据源暂未提供该分钟周期，日 K 线仍可在数据中心查看。</div>}
       </Panel>
     </section>
@@ -1524,13 +1736,225 @@ function AlertsCenter({ auth }: { auth: AuthState }) {
   );
 }
 
+function PaperTradingTerminal({ token }: { token: string }) {
+  const [tick, setTick] = useState(0);
+  const [showOrderFields, setShowOrderFields] = useState(false);
+  const [orderView, setOrderView] = useState<"filled" | "waiting" | "closed" | "all">("filled");
+  const paper = useAuthedApi<PaperTradingPayload>(apiPath("/api/paper-trading/status"), {
+    status: "loading",
+    mode: "paper_only",
+    metrics: { total_return: 0, max_drawdown: 0, sharpe: 0 },
+    positions: [],
+    candidates: [],
+    orders: [],
+    equity: [],
+    runs: [],
+    universe: null,
+    fill_count: 0,
+    total_fees: 0,
+    quote_status: { enabled: false, available: false, source: "账本最近标记价", refreshed_at: null },
+  }, token, tick);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((value) => value + 1), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const latestDate = paper.data.last_run?.trade_date || paper.data.candidates[0]?.trade_date || "--";
+  const curve = paper.data.equity.slice(-90);
+  const positionMarketValue = paper.data.positions.reduce(
+    (total, position) => total + Number(position.quantity || 0) * Number(position.last_price || 0),
+    0,
+  );
+  const latestSnapshotEquity = curve.length ? Number(curve[curve.length - 1].equity) : 0;
+  const virtualEquity = paper.data.account
+    ? Number(paper.data.account.cash || 0) + positionMarketValue
+    : latestSnapshotEquity;
+  const universe = paper.data.universe;
+  const stockLabel = (symbol: string) => `${paper.data.symbol_names?.[symbol] || "名称待同步"} · ${symbol}`;
+  const shownOrders = paper.data.orders.filter(item => orderView === "all" || (orderView === "filled" ? item.status === "filled" : orderView === "waiting" ? item.status === "planned" || item.status === "pending" : item.status === "cancelled" || item.status === "canceled" || item.status === "rejected"));
+  const jumpToSection = (id: string) => document.getElementById(id)?.scrollIntoView({behavior:"smooth", block:"start"});
+  const runStatusLabel = (status: string) => ({ completed: "完成", partial: "部分完成", failed: "失败待重试", skipped: "非交易日或数据未就绪", running: "运行中" }[status] || status);
+  return (
+    <section className="stack paper-terminal cn-paper-page">
+      <nav className="cn-paper-jumps" aria-label="纸面交易快速定位">
+        <strong>快速查看</strong>
+        <button onClick={()=>jumpToSection('cn-manager-operations')}>四经理操作</button>
+        <button onClick={()=>jumpToSection('cn-account-orders')}>成交记录</button>
+        <button onClick={()=>jumpToSection('cn-account-positions')}>当前持仓</button>
+        <button onClick={()=>{const el=document.getElementById('cn-legacy-materials') as HTMLDetailsElement | null;if(el){el.open=true;jumpToSection('cn-legacy-materials');}}}>规则与历史资料</button>
+      </nav>
+      <FourManagerWorkbench token={token} mode="paper" />
+      <div id="cn-account-orders" className="cn-paper-anchor"><Panel title="每日订单与成交记录" loading={paper.loading} error={paper.error}>
+        <div className="cn-order-views" role="group" aria-label="订单记录范围">
+          {([['filled','成交记录'],['waiting','待执行'],['closed','拒绝 / 取消'],['all','全部订单']] as const).map(([key,name])=><button key={key} aria-pressed={orderView===key} onClick={()=>setOrderView(key)}>{name}</button>)}
+          <button aria-pressed={showOrderFields} onClick={()=>setShowOrderFields(v=>!v)}>{showOrderFields?"收起更多字段":"更多字段"}</button>
+          <span>当前显示 {shownOrders.length} 笔；包含切换前历史记录，新经理操作见上方。</span>
+        </div>
+        {shownOrders.length ? <div className="a-readable-table cn-paper-scroll cn-ledger-scroll" data-expanded={showOrderFields} role="region" aria-label="订单与成交记录，可上下左右滚动" tabIndex={0}>
+          <table><thead><tr><th>模拟成交时间（北京）</th><th>股票名称 / 代码</th><th>方向</th><th>数量</th><th>成交价</th><th>费用</th><th>状态</th><th>原因</th>{showOrderFields&&<><th>信号日</th><th>成交日</th><th>行情时间（北京）</th><th>策略</th><th>计划价</th><th>止损 / 止盈</th></>}</tr></thead><tbody>{shownOrders.map(item=><tr key={item.id}>
+            <td>{item.execution_time_display || (item.status === "filled" ? "历史记录无盘中时间凭据" : "尚未成交")}<small className="table-subline">{!item.execution_time_display && item.recorded_time_display ? "记账："+item.recorded_time_display : ""}</small></td>
+            <td>{stockLabel(item.symbol)}</td><td className={item.side==="buy"?"up":"down"}>{item.side==="buy"?"买入":"卖出"}</td><td>{cnNumber(item.quantity,0)}</td><td>{item.fill_price?cnNumber(item.fill_price):"--"}</td><td>{item.status==="filled"?cnNumber(Number(item.commission||0)+Number(item.stamp_duty||0)):"--"}</td><td>{describePaperOrder(item).statusLabel}</td>
+            <td><details className="cn-order-reason-fold"><summary>{describePaperOrder(item).title} · 详情</summary><PaperOrderExplanation order={item}/></details></td>
+            {showOrderFields&&<><td>{item.signal_date}</td><td>{item.fill_trade_date||"--"}</td><td>{item.quote_time_display||"--"}</td><td>{item.strategy_name||"--"}</td><td>{item.requested_price?cnNumber(item.requested_price):"--"}</td><td>{item.stop_loss_price?`${cnNumber(item.stop_loss_price)} / ${cnNumber(Number(item.take_profit_price??0))}`:"--"}</td></>}
+          </tr>)}</tbody></table>
+        </div> : <div className="empty-state">当前分类暂无记录；可切换“全部订单”查看待执行、取消或拒绝记录。</div>}
+      </Panel></div>
+      <div id="cn-account-positions" className="cn-paper-anchor"><Panel title="当前纸面持仓与风险线" loading={paper.loading} error={paper.error}>
+        <div className="panel-note">估值状态：{paper.data.quote_status?.available ? `已刷新 · ${paper.data.quote_status.source}` : paper.data.quote_status?.enabled ? "实时接口暂无返回，暂用账本最近标记价" : "实时估值未启用，暂用账本最近标记价"}；页面每 15 秒刷新一次。</div>
+        {paper.data.positions.length ? <div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>股票名称</th><th>代码</th><th>策略归因</th><th>持仓数量</th><th>成本价</th><th>最新价</th><th>持仓市值</th><th>浮动盈亏</th><th>盈亏率</th><th>仓位占比</th><th>可卖数量</th><th>止损价</th><th>止盈价</th></tr></thead><tbody>{paper.data.positions.map((item) => { const marketValue = Number(item.quantity) * Number(item.last_price); const pnl = (Number(item.last_price) - Number(item.cost_basis)) * Number(item.quantity); const pnlPct = Number(item.cost_basis) > 0 ? Number(item.last_price) / Number(item.cost_basis) - 1 : 0; const weight = virtualEquity > 0 ? marketValue / virtualEquity : 0; return <tr key={item.symbol}><td><strong>{item.name || "名称待同步"}</strong><small className="table-subline">{item.exchange || "A股"}</small></td><td>{item.symbol}</td><td>{item.strategy_name || "组合共识"}<small className="table-subline">{item.price_source || "账本最近标记价"}{item.price_as_of ? ` · ${item.price_as_of}` : ""}</small></td><td>{cnNumber(item.quantity, 0)}</td><td>{cnNumber(item.cost_basis)}</td><td>{cnNumber(item.last_price)}</td><td>{cnNumber(marketValue)}</td><td className={pnl >= 0 ? "up" : "down"}>{cnNumber(pnl)}</td><td className={pnlPct >= 0 ? "up" : "down"}>{pctDecimal(pnlPct)}</td><td>{pctDecimal(weight)}</td><td>{cnNumber(item.available_quantity, 0)}</td><td>{item.stop_loss_price ? cnNumber(item.stop_loss_price) : "--"}</td><td>{item.take_profit_price ? cnNumber(item.take_profit_price) : "--"}</td></tr>; })}</tbody></table></div> : <div className="empty-state">暂无持仓；首笔交易只有在收盘信号满足条件，并在下一交易日可成交时才会出现。</div>}
+      </Panel></div>
+      <details id="cn-legacy-materials" className="legacy-cn-details cn-paper-anchor"><summary>规则与历史资料 · 按需展开</summary><div className="cn-legacy-groups"><details className="cn-legacy-group"><summary>执行规则与风控</summary><div className="cn-legacy-scroll" tabIndex={0} role="region" aria-label="执行规则与风控，可独立滚动"><Panel title="盘后研究 · 科技主池 / 独立防御仓" loading={paper.loading} error={paper.error}>
+        <div className="quote-strip">
+          <div><strong>科技成长主池</strong><span>半导体、电子元件、软件、通信、先进设备；流动性达标后分行业研究，原生策略确定候选。</span></div>
+          <div><strong>独立防御仓</strong><span>电力、公用、资源等单独限额；防御分散不保证对冲。</span></div>
+          <div><strong>研究与信号</strong><span>仅已完成日线；冻结信号日、参考价、止损和止盈。盘中不以半日成交量重算日线分数。</span></div>
+          <div><strong>组合边界</strong><span>{paper.data.decision_monitor ? (paper.data.configuration?.automatic_contract?.capital_policy ? `总持仓 ≤${cnNumber(paper.data.configuration.automatic_contract.capital_policy.gross_cap)}元（含旧仓与买单预留）；科技 ${cnNumber(paper.data.configuration.automatic_contract.capital_policy.technology_cap)}元 / 防御 ${cnNumber(paper.data.configuration.automatic_contract.capital_policy.defense_cap)}元；旧方向超额只减不增。` : "科技 ≤30% / 防御 ≤10% / 总仓 ≤40%；现金为独立缓冲。") : "正在读取服务器策略配置"}</span></div>
+        </div>
+        <div className="panel-note">GitHub 融合分仅作影子对照，不再挤占科技排序。历史持仓保留并计入总风险；超出新分仓上限时暂停该仓新买入，不强制换仓。当前日线研究截至 {latestDate}。</div>
+        {paper.data.decision_monitor ? <div className="quote-strip"><div><strong>科技已用 / 含挂单预留</strong><span>{cnNumber(paper.data.decision_monitor.usage_cny.technology || 0)} 元</span></div><div><strong>防御已用 / 含挂单预留</strong><span>{cnNumber(paper.data.decision_monitor.usage_cny.defense || 0)} 元</span></div><div><strong>未分类持仓 / 含挂单</strong><span>{cnNumber(paper.data.decision_monitor.usage_cny.unknown || 0)} 元，仍计入总风险</span></div></div> : null}
+      </Panel><Panel title="实际规则与组合风控 · 原生趋势优先" loading={paper.loading} error={paper.error}>
+        <div className="panel-note">规则版本 {paper.data.configuration?.automatic_contract?.version || "等待服务器参数"} · 风控 {paper.data.decision_monitor?.governance_enabled ? "已启用" : "尚未启用"}。三大原生策略负责发现趋势；辅助研究不新增买入、不因 RSI 超买或低波动分偏低接管卖出。独立回撤、行业和交易约束在成交前复核。</div>
+        {(paper.data.configuration?.automatic_contract?.strategies || []).map(rule=><div className="panel-note" key={rule.name}><strong>{rule.name}</strong>：{rule.conditions}；止损 {pctDecimal(rule.stop_loss_pct)} / 止盈 {pctDecimal(rule.take_profit_pct)}。</div>)}
+        <div className="panel-note">自动规则与手动研究参数分开；研究同名策略不代表相同交易条件。量比基准为前 20 个完整交易日，不含当日。命中策略取平均分排序，最高原生分归因；分数不是上涨概率。</div>
+        <div className="panel-note">盘后 {paper.data.configuration?.automatic_contract?.daily_after || "--"} 后生成信号；盘中窗口 {(paper.data.configuration?.automatic_contract?.intraday_windows || []).join(" / ") || "--"}，北京时间。{paper.data.configuration?.automatic_contract?.capital_policy ? `总持仓上限 ${cnNumber(paper.data.configuration.automatic_contract.capital_policy.gross_cap)}元；旧方向超额只减不增` : "科技 ≤30% / 防御 ≤10% / 总仓 ≤40%"}；同行业含先前买单预留最多 {paper.data.configuration?.automatic_contract?.industry_max_symbols ?? "--"} 个标的。</div>
+        {paper.data.decision_monitor?.portfolio_guard ? <div className="quote-strip"><div><strong>新风控期高水位</strong><span>{cnNumber(paper.data.decision_monitor.portfolio_guard.high_water)} 元</span></div><div><strong>当前风控期回撤 / 硬阈值</strong><span>{pctDecimal(paper.data.decision_monitor.portfolio_guard.drawdown)} / {pctDecimal(paper.data.decision_monitor.portfolio_guard.threshold)}</span></div><div><strong>买入锁</strong><span>{paper.data.decision_monitor.portfolio_guard.latched ? "已触发；仅暂停新增买入，需审计恢复" : "未触发"}</span></div><div><strong>建档 / 最近核验</strong><span>{paper.data.decision_monitor.portfolio_guard.activated_at} / {paper.data.decision_monitor.portfolio_guard.checked_at}</span></div></div> : <div className="panel-note">等待交易时段持仓完整有效报价后建立新风控期高水位；不套用导入的历史情景高点。报价不完整时暂停新增买入，独立卖出保护继续处理有效行情。</div>}
+        {paper.data.decision_monitor?.portfolio_guard_observation ? <div className="panel-note">最近买入风控：{({ok:"估值与账本核对通过",drawdown_latched:"组合回撤触发锁定",valuation_unverified:"估值不完整或过期，暂停新增买入",ledger_adjustment_review:"账本发生非成交变更，需核对"} as Record<string,string>)[paper.data.decision_monitor.portfolio_guard_observation.reason] || paper.data.decision_monitor.portfolio_guard_observation.reason}。历史最大回撤与新风控期回撤分别保留。</div> : null}
+      </Panel><Panel title="盘中监测 · 入场复核与保护性执行" loading={paper.loading} error={paper.error}>
+        <div className="quote-strip"><div><strong>有效行情</strong><span>腾讯当前报价须为当日且不超过 90 秒；定时检查不等于逐笔实时行情。</span></div><div><strong>入场复核</strong><span>上一个交易日日线信号 → 原止损/止盈区间 → 追涨偏移不超过 3% → 分仓/总仓 → 成交限制。</span></div><div><strong>独立风控</strong><span>当前价触发止损/止盈，保护性卖出不依赖选股分数；T+1、停牌或跌停时不能保证成交。</span></div></div>
+        <div className="panel-note">盘中分钟主源：Tushare Pro rt_min · {paper.data.decision_monitor?.tushare?.status || "等待采集"} · 最近采集 {paper.data.decision_monitor?.tushare?.checked_at || "--"} · 数据源时间 {paper.data.decision_monitor?.tushare?.source_time || "--"}。分钟成交量单位为股；最新单分钟快照不等于全天累计量，也不等于可成交报价。</div>
+        <div className="panel-note">最近调度：{paper.data.decision_monitor?.intraday?.checked_at || "等待交易时段"} · {paper.data.decision_monitor?.intraday?.status || "等待状态"}。买入不会把原结构止损线下移；过期、跌破失效线或过度追涨的订单会记录拒绝原因。</div>
+        {paper.data.decision_monitor?.checks?.length ? <div style={{overflowX:"auto"}}><div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>标的 / 订单</th><th>日线信号日</th><th>报价来源时间</th><th>检查时间</th><th>当前报价</th><th>执行判断</th></tr></thead><tbody>{paper.data.decision_monitor.checks.slice(0,20).map(row=><tr key={row.order_id}><td>{stockLabel(row.symbol)}<small className="table-subline">订单 {row.order_id}</small></td><td>{row.signal_date}</td><td>{row.source_time}</td><td>{row.observed_at}</td><td>{cnNumber(row.quoted_price)}</td><td>{({filled:"通过并成交",entry_below_frozen_stop:"原结构已失效：低于冻结止损",entry_signal_expired:"信号已过期",entry_chase_limit:"超出追涨上限",entry_sleeve_budget:"分仓预算不足",entry_aggregate_budget:"总仓预算不足",entry_policy_revalidation_required:"旧策略订单需重新研究",industry_capacity:"行业名额已被持仓或先前挂单占用",industry_unknown:"行业待核验",held_industry_unknown:"现有持仓行业待核验",drawdown_latched:"组合回撤买入锁已触发",valuation_unverified:"完整新鲜估值尚未通过",ledger_adjustment_review:"非成交账本变更待核对",guard_waiting_for_verified_valuation:"等待新风控期首次有效估值"} as Record<string,string>)[row.decision] || row.decision}</td></tr>)}</tbody></table></div></div> : <div className="panel-note">新版入场检查尚无记录；仅在交易时段收到有效报价后产生，不补造历史成交。</div>}
+      </Panel></div></details><details className="cn-legacy-group"><summary>新闻与公告（部分覆盖）</summary><div className="cn-legacy-scroll" tabIndex={0} role="region" aria-label="新闻与公告（部分覆盖），可独立滚动"><Panel title="公告与事件观察 · 待核验提示">
+        <div className="panel-note">新闻与个股公告由服务器每 2 分钟采集。新浪 7×24 快讯、财联社公开首页新闻，以及持仓 / 待成交 / 最新候选股的东方财富公告；巨潮首页作为官方披露补充。仅覆盖公开列表，不保证完整或秒级；标题提示需核验原文，不独立触发买卖，也不表示事件风险已排除。</div>
+        <div className="panel-note">最近采集：{paper.data.decision_monitor?.news?.checked_at || "--"} · {paper.data.decision_monitor?.news?.checked_at && Date.now()-Date.parse(paper.data.decision_monitor.news.checked_at)>360000 ? "采集已超时，请检查服务" : paper.data.decision_monitor?.news?.status || "等待采集"}。消息发布时间与采集时间分别展示，旧消息不会因重新采集而变成新消息。</div>
+        {Object.entries(paper.data.decision_monitor?.news?.sources || {}).map(([key,state])=><div className="panel-note" key={key}>{({sina_7x24:"新浪 7×24",cls_public:"财联社公开首页",cninfo_official_disclosure:"巨潮官方首页",eastmoney_announcements_1:"个股公告第 1 批",eastmoney_announcements_2:"个股公告第 2 批"} as Record<string,string>)[key] || key}：{({ok:"采集正常",stale:"消息时间偏旧",empty:"本次无匹配公告",unavailable:"本次不可用，保留旧记录"} as Record<string,string>)[state.status || ""] || state.status} · 本次数量 {state.count || 0} · 最近成功 {state.last_success_at || "--"} · 最新消息 {state.latest_published_at || "仅披露日期"}</div>)}
+        {([{key:"news",title:"市场快讯与新闻",match:(source:string)=>source==="sina_7x24" || source==="cls_public"},{key:"announcements",title:"个股公告与风险线索",match:(source:string)=>source!=="sina_7x24" && source!=="cls_public"}]).map(group=><div key={group.key}><h3>{group.title}</h3><div style={{overflow:"auto",maxHeight:520}}><div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>关联股票 / 来源</th><th>提示</th><th>标题与原文</th><th>来源发布时间</th><th>最近采集</th></tr></thead><tbody>{(paper.data.decision_monitor?.news?.items || []).filter(item=>group.match(item.source || "")).slice(0,40).map(item=><tr key={item.id}><td>{item.related_stocks?.length ? item.related_stocks.map(stock=><div key={stock.symbol}>{stock.name || paper.data?.symbol_names?.[stock.symbol] || "名称待同步"} · {stock.symbol}</div>) : item.symbol ? stockLabel(item.symbol) : "市场消息（未做个股归因）"}<small className="table-subline">{({sina_7x24:"新浪财经",cls_public:"财联社",eastmoney_announcement:"东方财富公告转载",cninfo_official_disclosure:"巨潮官方披露"} as Record<string,string>)[item.source || ""] || "公开披露"}</small></td><td>{item.triage==="risk_review"?"风险待核验":item.triage==="catalyst_review"?"催化待核验":"未分类"}</td><td style={{whiteSpace:"normal",minWidth:280,maxWidth:680,overflowWrap:"anywhere"}}><a href={item.url} target="_blank" rel="noreferrer">{item.title}</a></td><td>{item.published_at || (item.published_date ? item.published_date+"（仅日期）" : "时间未知")}<small className="table-subline">首次采集 {item.first_seen_at}</small></td><td>{item.fetched_at}</td></tr>)}</tbody></table></div></div></div>)}
+      </Panel><Panel title="公告正文核验与事件审查 · 不自动否决买入" loading={paper.loading} error={paper.error}>
+        <div className="panel-note">官方来源、股票代码、正文身份和 PDF 提取完整性分别核验。正文核验通过仍不等于财务影响已确认；事件保持待审查，不直接下单或排除风险。每 10 分钟限量轮转，优先持仓；未覆盖和扫描文档不会冒充完整证据。</div>
+        <div className="panel-note">最近执行 {paper.data.decision_monitor?.events?.checked_at || "等待首次运行"} · 已核验文档 {paper.data.decision_monitor?.events?.verified_documents ?? 0} · {paper.data.decision_monitor?.events?.status || "等待采集"}</div>
+        {(paper.data.decision_monitor?.events?.items || []).slice(0,16).map(event=><details key={event.id} style={{padding:"10px 0",borderBottom:"1px solid #e0e7ef",overflowWrap:"anywhere"}}><summary style={{cursor:"pointer",whiteSpace:"normal"}}>{event.name || paper.data.symbol_names?.[event.symbol] || "名称待同步"} · {event.symbol} — {event.title} · {event.document_status==="verified"?"来源/身份/提取核验通过":"正文尚未核验"} · 影响待审查</summary><div className="panel-note"><a href={event.url} target="_blank" rel="noreferrer">查看官方原文</a> · 页数 {event.page_count ?? "--"} · 可用时间 {event.available_at} · 哈希 {event.sha256 || "未取得"}</div>{(event.excerpts || []).map((excerpt,index)=><div className="panel-note" key={index}>第 {excerpt.page} 页：{excerpt.text}（{excerpt.statement_type==="negated_or_uncertain"?"含否定或不确定措辞，须结合上下文":"须结合上下文审查"}）</div>)}</details>)}
+      </Panel></div></details><details className="cn-legacy-group"><summary>辅助策略与 GitHub 研究</summary><div className="cn-legacy-scroll" tabIndex={0} role="region" aria-label="辅助策略与 GitHub 研究，可独立滚动"><Panel title="辅助策略研究状态" loading={paper.loading} error={paper.error}>
+        <AuxiliaryResearchPanel monitor={paper.data.decision_monitor} stockLabel={stockLabel} />
+      </Panel>{paper.data.account_kind !== "target_scenario" ? <Panel title="GitHub Skill 运行与复盘" loading={paper.loading} error={paper.error}>
+        <div className="quote-strip">
+          <div><strong>模式</strong><span>{paper.data.github_skills?.mode === "active" ? "已接入自动决策" : paper.data.github_skills?.mode || "等待状态"}</span></div>
+          <div><strong>最近评估</strong><span>{paper.data.github_skills?.latest?.assessment?.as_of || "等待下一收盘评估"}</span></div>
+          <div><strong>账户平仓样本（含历史）</strong><span>{paper.data.github_skills?.review?.summary?.total_trades ?? 0}</span></div>
+          <div><strong>账户平仓净盈亏（非技能增量）</strong><span>{cnNumber(paper.data.github_skills?.review?.summary?.total_pnl ?? 0)}</span></div>
+        </div>
+        {paper.data.github_skills?.latest?.assessment?.phase === "intraday_preview" ? <div className="panel-note">盘中预筛选：当前市场快照与已完成日线指标分别记录截止时间；最终选股和仓位在收盘后重新评估。</div> : null}
+        {paper.data.github_skills?.latest?.assessment?.native_entry_allocations?.length ? <div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>组合预候选</th><th>原策略条件</th><th>影子融合分</th><th>影子研究权重</th></tr></thead><tbody>{paper.data.github_skills.latest.assessment.native_entry_allocations.map(row => <tr key={row.symbol}><td>{stockLabel(row.symbol)}</td><td>{row.strategy}</td><td>{cnNumber(row.score)}</td><td>{pctDecimal(row.target_weight)}</td></tr>)}</tbody></table></div> : null}
+        <div className="panel-note">当前为固定规则的影子研究，动量、低波动和技术融合分不改变执行候选与分仓上限。以下分数与研究权重仅供对照；真正订单以盘后原生候选及盘中检查为准。历史收益包含既有情景记录。</div>
+        {paper.data.github_skills?.sources?.map(source => <div className="panel-note" key={source.repository}>{source.repository} · 固定版本 {String(source.commit || "未提供").slice(0, 12)}</div>)}
+        {paper.data.github_skills?.latest ? <><div className="panel-note">数据截止 {paper.data.github_skills.latest.assessment?.as_of} · 输入校验 {String(paper.data.github_skills.latest.assessment?.input_hash || "未提供").slice(0, 16)} · 评估模式 {paper.data.github_skills.latest.mode}</div><div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>股票名称 / 代码</th><th>影子融合分</th><th>影子研究权重</th><th>数据状态</th></tr></thead><tbody>{(paper.data.github_skills.latest.assessment?.candidates || []).slice().sort((a,b) => b.score-a.score).slice(0,20).map(row => <tr key={row.symbol}><td>{stockLabel(row.symbol)}</td><td>{cnNumber(row.score)}</td><td>{pctDecimal(row.target_weight)}</td><td>{row.eligible ? "可评估" : (row.reasons || []).join("；")}</td></tr>)}</tbody></table></div></> : null}
+      </Panel>
+      : null}</div></details><details className="cn-legacy-group"><summary>历史选股池与候选</summary><div className="cn-legacy-scroll" tabIndex={0} role="region" aria-label="历史选股池与候选，可独立滚动"><Panel title="每日动态选股池" loading={paper.loading} error={paper.error}>
+        {universe ? <>
+          <div className="quote-strip">
+            <div><strong>基础快照</strong><span>{cnNumber(universe.base_count, 0)} 只</span></div>
+            <div><strong>合格标的</strong><span>{cnNumber(universe.eligible_count, 0)} 只</span></div>
+            <div><strong>深度行情预算</strong><span>{cnNumber(universe.request_budget, 0)} / 上限 {cnNumber(universe.history_limit, 0)} 只</span></div>
+            <div><strong>元数据</strong><span>{universe.metadata_source === "ths_meta_current" ? "同花顺当日证券目录" : universe.metadata_source}</span></div>
+          </div>
+          {universe.metadata_source === "static_fallback" ? <div className="panel-note">当日证券目录不可用，本次仅使用静态目录做风险观察，系统已禁止新增买入。</div> : null}
+          <div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>排名</th><th>代码</th><th>名称</th><th>行业</th><th>成交额</th><th>成交量</th><th>深度分析</th><th>筛选结果</th></tr></thead><tbody>{universe.rows.filter((item) => item.selected).slice(0, 50).map((item) => <tr key={`${universe.trade_date}-${item.symbol}`}><td>{item.rank ?? "风险跟踪"}</td><td>{item.symbol}</td><td>{item.name}</td><td>{item.industry || "未标注"}</td><td>{cnNumber(item.turnover, 0)}</td><td>{cnNumber(item.volume, 0)}</td><td>{item.selected ? "是" : "否"}</td><td title={item.reason}>{item.eligible ? "允许参与策略筛选" : item.reason}</td></tr>)}</tbody></table></div>
+          <div className="panel-note">规则版本 {universe.rule_version}；交易日 {universe.trade_date}；市场快照就绪时间 {universe.snapshot_ready_at || "--"}。已有持仓和待成交订单会被强制纳入风险跟踪，但不因此获得买入资格。</div>
+        </> : <div className="empty-state">尚无动态选股快照。下一次合格交易日运行后会保存成交额排名、过滤结果和数据来源。</div>}
+      </Panel><Panel title="当日筛选结果与入选标的" loading={paper.loading} error={paper.error}>
+        {paper.data.candidates.length ? <div role="region" aria-label="筛选结果横向滚动区" tabIndex={0} style={{width:"100%",maxWidth:"100%",minWidth:0,overflowX:"auto"}}><div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>日期</th><th>排名</th><th>股票名称 / 代码</th><th>组合分</th><th>策略共识</th><th>入选</th><th>止损</th><th>止盈</th><th>依据</th></tr></thead><tbody>{paper.data.candidates.slice(0, 20).map((item) => <tr key={`${item.trade_date}-${item.symbol}`}><td>{item.trade_date}</td><td>{item.selection_rank}</td><td>{stockLabel(item.symbol)}</td><td>{cnNumber(item.selection_score, 2)}</td><td><strong>{item.strategy_name}</strong><small className="table-subline">{item.strategy_votes?.map((vote) => `${vote.strategy} ${cnNumber(Number(vote.score || 0), 1)}`).join(" · ") || "历史记录未保存投票明细"}</small></td><td>{item.selected ? "是" : "否"}</td><td>{item.stop_loss_price ? cnNumber(item.stop_loss_price, 2) : "--"}</td><td>{item.take_profit_price ? cnNumber(item.take_profit_price, 2) : "--"}</td><td title={item.reason} style={{whiteSpace:"normal",overflowWrap:"anywhere",minWidth:280,maxWidth:520,lineHeight:1.7}}>{item.reason}</td></tr>)}</tbody></table></div></div> : <div className="empty-state">尚无合格日线数据或买入候选。系统不会因缺失/过期行情而虚构筛选结果。</div>}
+      </Panel></div></details><details className="cn-legacy-group"><summary>历史运行日志与净值</summary><div className="cn-legacy-scroll" tabIndex={0} role="region" aria-label="历史运行日志与净值，可独立滚动"><Panel title="每日运行记录" loading={paper.loading} error={paper.error}>
+        {paper.data.runs?.length ? <div className="a-readable-table" role="region" aria-label="完整表格，可横向滚动" tabIndex={0}><table><thead><tr><th>交易日</th><th>状态</th><th>尝试次数</th><th>完成时间</th><th>审计信息</th></tr></thead><tbody>{paper.data.runs.map((item) => <tr key={item.trade_date}><td>{item.trade_date}</td><td>{runStatusLabel(item.status)}</td><td>{cnNumber(Number(item.attempt_count || 0), 0)}</td><td>{item.completed_at || "--"}</td><td title={item.message}>{item.message}</td></tr>)}</tbody></table></div> : <div className="empty-state">尚无运行记录。系统每个交易日都会记录完成、部分完成、跳过或失败原因。</div>}
+      </Panel><Panel title="净值曲线" loading={paper.loading} error={paper.error}>
+        {curve.length ? <EquityLineChart values={curve.map((item) => item.equity)} labels={curve.map((item) => item.trade_date)} color="#23836f" /> : <div className="empty-state">暂无净值快照，首个合格交易日完成后开始累计。</div>}
+      </Panel></div></details></div></details>
+
+    </section>
+  );
+}
+
+function PaperTradingAccessGate({ auth }: { auth: AuthState }) {
+  const summary = useApi<PaperTradingPayload>(apiPath("/api/paper-trading/strategy-summary"), {
+    status: "loading",
+    mode: "paper_only",
+    metrics: { total_return: 0, max_drawdown: 0, sharpe: 0 },
+    position_overview: [],
+    positions: [], candidates: [], orders: [], equity: [], runs: [], universe: null, fill_count: 0, total_fees: 0,
+  });
+  const strategies = summary.data.strategy_results || [];
+  return (
+    <section className="stack paper-access-page">
+      <div className="paper-access-hero">
+        <div className="paper-access-mark"><ShieldAlert size={24} /></div>
+        <div>
+          <span className="eyebrow">SYSTEM PAPER ACCOUNT · READ-ONLY PREVIEW</span>
+          <h1>自动纸面交易 · 目标情景账户</h1>
+          <p>系统每天根据真实日线行情进行选股、策略判断和模拟成交。这里先展示公开运行状态；登录后才能查看你的具体持仓、订单、成交价和收益明细。</p>
+        </div>
+        <div className="paper-access-state"><span className="status-dot" /> 纸面模式运行中</div>
+      </div>
+      <Panel title="当前策略运行摘要" loading={summary.loading}>
+        <div className="strategy-preview-grid">
+          {strategies.map((item) => (
+            <div className="strategy-preview-card" key={item.strategy}>
+              <div><strong>{item.strategy}</strong><span>{item.enabled ? "已启用" : "未启用"}</span></div>
+              <b>{cnNumber(Number(item.score || 0), 2)}</b>
+              <small>候选 {cnNumber(Number(item.candidate_count || 0), 0)} · 持仓明细登录后查看</small>
+            </div>
+          ))}
+          {!strategies.length ? <div className="empty-state">正在读取策略运行摘要...</div> : null}
+        </div>
+        <div className="paper-access-total">
+          <span>组合判断</span><strong>{summary.data.combined_strategy?.result || "等待下一次运行"}</strong>
+          <span>组合总分</span><strong>{cnNumber(Number(summary.data.combined_strategy?.score || 0), 2)}</strong>
+        </div>
+      </Panel>
+      <Panel title="当前纸面持仓概览">
+        {summary.data.position_overview?.length ? (
+          <div className="public-position-list">
+            {summary.data.position_overview.map((item) => (
+              <div className="public-position-row" key={item.symbol}>
+                <div><strong>{item.name || "名称待同步"}</strong><small>{item.exchange || "A股"} · {item.symbol}</small></div>
+                <span>{item.strategy_name || "自动策略组合"}</span>
+              </div>
+            ))}
+          </div>
+        ) : <div className="empty-state">当前没有已建立的纸面持仓。</div>}
+        <div className="panel-note">这里展示当前持仓标的概览；登录后可查看数量、成本价、现价、市值、盈亏和止损止盈。</div>
+      </Panel>
+      <div className="paper-access-columns">
+        <Panel title="登录后可以查看">
+          <div className="access-feature-list">
+            <span>✓ 股票名称、代码和所属策略</span>
+            <span>✓ 数量、成本价、现价和持仓市值</span>
+            <span>✓ 浮动盈亏、盈亏率和仓位占比</span>
+            <span>✓ 每日订单、成交价、费用和拒绝原因</span>
+          </div>
+        </Panel>
+        <Panel title="执行规则">
+          <div className="access-feature-list muted-list">
+            <span>收盘信号 → 下一可用交易日开盘模拟成交</span>
+            <span>遵守100股整手、T+1、涨跌停和交易费用</span>
+            <span>只生成纸面记录，不发送真实委托</span>
+          </div>
+        </Panel>
+      </div>
+      <LoginPanel title="登录后进入纸面账户" auth={auth} />
+    </section>
+  );
+}
+
 function Content({ active, market, auth }: { active: string; market: string; auth: AuthState }) {
+  if (active === "opend-live" && market === "us") return <section className="panel live-board-panel"><iframe title="OpenD 美股实时自选与日线" src="/us-live/" className="live-board-frame" /></section>;
+  if (active === "login") return <LoginPanel title="登录 AQuant" auth={auth} />;
   if (active === "dashboard") return <Dashboard market={market} token={auth.token} />;
   if (active === "data") return <DataCenterV2 market={market} />;
   if (active === "screener") return <ScreenerV2 market={market} />;
-  if (active === "strategy") return <StrategyCenterV2 market={market} />;
-  if (active === "signals") return <SignalReviewV2 />;
+  if (market === "us" && (active === "strategy" || active === "paper") && !auth.token) return <LoginPanel title={active === "strategy" ? "登录美股策略中心" : "登录美股独立模拟账户"} auth={auth} />;
+  if (active === "strategy" && market === "us") return <USStrategyCenter token={auth.token} />;
+  if (active === "strategy") return <StrategyCenterV2 market={market} auth={auth} />;
   if (active === "backtest") return <BacktestV2 market={market} />;
+  if (active === "paper" && !auth.token) return <PaperTradingAccessGate auth={auth} />;
+  if (active === "paper" && market === "us") return <USPaperTerminal token={auth.token} />;
+  if (active === "paper") return <PaperTradingTerminal token={auth.token} />;
   if (active === "portfolio") return <Portfolio auth={auth} />;
   if (active === "risk") return <RiskControl auth={auth} />;
   if (active === "watchlist") return <Watchlist auth={auth} />;
@@ -1553,6 +1977,7 @@ function Dashboard({ market, token }: { market: string; token: string }) {
     is_real: false,
   }, marketTick);
   const hot = useApi<{ items: HotStock[]; updated_at: number; data_source?: string; is_real?: boolean }>(withMarket(apiPath("/api/hot-stocks"), market), { items: [], updated_at: 0, data_source: "Unknown", is_real: false });
+  const usBoard = useApi<USQuantBoard>(withMarket(apiPath("/api/us-quant/board?max_price=100"), market), { status: "warming", items: [], maxPrice: 100, paperOnly: true }, marketTick);
   const publicSummary = useApi<Record<string, number | string>>(apiPath("/api/portfolio-summary"), {});
   const privateSummary = useAuthedApi<PortfolioPayload>(apiPath("/api/holdings"), { summary: {}, holdings: [], advice: [] }, token, portfolioTick);
 
@@ -1619,6 +2044,33 @@ function Dashboard({ market, token }: { market: string; token: string }) {
           </table>
         </Panel>
       </div>
+      {market === "us" && (
+        <Panel title="美股量化看板 · $100 以下" loading={usBoard.loading && usBoard.data.items.length === 0} error={usBoard.error}>
+          <div className="panel-note">
+            Futu OpenD 实时快照 · 540 日历史日线 · 趋势动量 + 多因子组合 · 仅纸面研究，不提交真实订单
+            {usBoard.data.updatedAt ? ` · 更新 ${new Date(usBoard.data.updatedAt * 1000).toLocaleTimeString("zh-CN")}` : ""}
+          </div>
+          {usBoard.data.items.length === 0 ? (
+            <div className="empty-state">正在从 Futu OpenD 拉取候选池并计算量化分数，稍后自动出现。</div>
+          ) : (
+            <table>
+              <thead><tr><th>排名</th><th>代码 / 名称</th><th>现价</th><th>今日涨跌</th><th>组合分</th><th>组合判断</th><th>数据时点</th></tr></thead>
+              <tbody>{usBoard.data.items.map((item, index) => (
+                <tr key={item.symbol}>
+                  <td>{index + 1}</td>
+                  <td><strong>{item.symbol}</strong><br /><small>{item.name}</small></td>
+                  <td>${item.latestClose.toFixed(2)}</td>
+                  <td className={item.changePct >= 0 ? "up" : "down"}>{signedPct(item.changePct)}</td>
+                  <td><strong>{item.score}</strong> / 100</td>
+                  <td>{item.signal}</td>
+                  <td>{item.asOf || "-"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+          <div className="panel-note">{usBoard.data.methodology ?? "量化排序会同时报告两个策略结果；分数越高只表示历史规则下相对靠前，不代表未来收益保证。"}</div>
+        </Panel>
+      )}
     </section>
   );
 }
@@ -1655,7 +2107,7 @@ function DataCenter({ market }: { market: string }) {
             >
               <strong>{item.symbol}</strong>
               <span>{item.name}</span>
-              <em>{market === "us" ? "美股接口下阶段接入" : item.market}</em>
+              <em>{market === "us" ? "Futu OpenD 实时" : item.market}</em>
             </button>
           ))}
         </div>
@@ -2355,6 +2807,18 @@ function Admin({ auth }: { auth: AuthState }) {
   if (!auth.token) {
     return <LoginPanel title="管理员登录" auth={auth} />;
   }
+  if (auth.account?.role !== "admin") {
+    return (
+      <section className="stack">
+        <Panel title="管理后台">
+          <div className="notice">
+            <ShieldAlert size={20} />
+            <span>当前账号没有管理员权限，请使用管理员账号登录。</span>
+          </div>
+        </Panel>
+      </section>
+    );
+  }
 
   return (
     <section className="stack">
@@ -2409,7 +2873,7 @@ function SettingsCenter({ auth, market }: { auth: AuthState; market: string }) {
           <div className="settings-card">
             <strong>当前模式</strong>
             <span>{market === "us" ? "美股模式" : "A股模式"}</span>
-            <p>当前主站以 A 股数据为主，美股入口保留在左侧导航，后续再继续接完整数据源。</p>
+            <p>美股模式已接入 Futu OpenD 实时行情、分时数据和纸面量化看板；切换到美股后可直接查看。</p>
           </div>
           <div className="settings-card">
             <strong>账号状态</strong>
@@ -2437,7 +2901,7 @@ function SettingsCenter({ auth, market }: { auth: AuthState; market: string }) {
 
 function LoginPanel({ title, auth }: { title: string; auth: AuthState }) {
   const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("admin");
+  const [password, setPassword] = useState("");
 
   return (
     <section className="stack">

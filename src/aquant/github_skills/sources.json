@@ -1,0 +1,40 @@
+{
+  "adapter_version": "github-skills-paper-v1",
+  "sources": [
+    {
+      "repository": "axjing/stockaskill",
+      "commit": "304d8b8bc40c754e9577955b21d0e4b076ffcf55",
+      "archive_sha256": "83aef7907a90ba7a402d6a3f1dc36ef088e8de6679aa1ab7db47eae17304d712"
+    },
+    {
+      "repository": "wwumit/skills-stock",
+      "commit": "ede0b1ae0cfca7f3e6a72e6e0b4c4c248dd72565",
+      "archive_sha256": "cfca74b30146402498a59037784e6ff701c84298a6e52faae98eed4c90693671"
+    }
+  ],
+  "modules": {
+    "stockaskill_allocator.py": "a8f006c8cdde9d9ad2f93dd276187005cb81e206bde720059a6f316449e28db8",
+    "stockaskill_base.py": "85d2fdcf154bee80406fe946dfdb2c634eaea2684c5fcc91447dcf5b50f35f36",
+    "stockaskill_config.py": "a5a83820583bd70f6ec89f38bb9b3a65f759d0cb9c8fa08476519c2ae191f7a6",
+    "stockaskill_low_vol.py": "9775d9bf7cb7de464b99cd6581ba00376f96fe71e7b6ffac87e67b8105529fe5",
+    "stockaskill_momentum.py": "91303eca4975ecc9e1d417d9a80183e3a85f58ea390a03c71be118e223a7b39f",
+    "ww_review.py": "22560d008139c69f58821179c033e8ed436ba67ca1d2dfe16e59ad73e672af98",
+    "ww_screener.py": "20c3f5de61c9d33a0d28ec5fd9cc8717004c45486c4eef8f7b42b7427cd3fe5b",
+    "ww_sentiment.py": "dfbd6a5f0eee64b64de230e57f0d3a72027d6e2fcbca54642688cfbadf87a8af",
+    "ww_signals.py": "8f5b2f30e8584705baf5a9c0fe7834f1d4eafbbebef283710ce894fee94f43e1",
+    "__init__.py": "a407d5cbdd20a0d92c28f752a3b2222409bf7eb3b5295ae4a3184bc5f8a44dc5"
+  },
+  "dependencies": [
+    "Python>=3.10",
+    "numpy>=1.24",
+    "pandas>=2.0"
+  ],
+  "excluded": [
+    "automatic network fetchers",
+    "financial factors without point-in-time inputs",
+    "inferred Kelly win probability",
+    "upstream ledger/broker/scheduler",
+    "upstream malformed MACD",
+    "fund flow without genuine data"
+  ]
+}

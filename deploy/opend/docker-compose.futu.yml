@@ -1,0 +1,7 @@
+services:
+  aquant_api:
+    environment:
+      FUTU_OPEND_HOST: host.docker.internal
+      FUTU_OPEND_PORT: "11111"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

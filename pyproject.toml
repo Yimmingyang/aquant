@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-data = ["akshare>=1.14", "tushare>=1.4"]
+data = ["akshare>=1.14", "tushare>=1.4", "futu-api>=9.0"]
 dev = ["pytest>=8.2"]
 
 [tool.pytest.ini_options]

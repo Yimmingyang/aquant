@@ -1,14 +1,16 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
 import json
+import math
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -17,11 +19,13 @@ import pandas as pd
 from aquant.analytics.portfolio import holding_strategy_advice, portfolio_summary
 from aquant.analytics.stock import stock_quote_summary
 from aquant.alerts.service import create_alert, list_alerts, pause_alert
-from aquant.config import DataProviderName
-from aquant.data.providers import GlobalStockDataProvider, ThsFinancialApiProvider, create_market_data_provider
+from aquant.config import AppConfig, DataProviderName
+from aquant.data.providers import FutuUsStockProvider, GlobalStockDataProvider, ThsFinancialApiProvider, create_market_data_provider
 from aquant.market.realtime import intraday_unavailable
 from aquant.market.contracts import unavailable_payload
 from aquant.portfolio.store import Account, PortfolioStore
+from aquant.paper_trading import STRATEGY_POLICY, PaperTradingStore
+from aquant.paper_quote_cache import PaperQuoteCache
 from aquant.research.signal_store import ResearchStore
 from aquant.research.training import model_status
 from aquant.strategy import BreakoutStrategy, MovingAverageStrategy, RSIStrategy, VolumeTrendStrategy
@@ -30,6 +34,9 @@ from aquant.strategy.consensus import build_consensus
 from aquant.strategy.engine import build_a_share_engine_result
 from aquant.strategy.advanced import ADVANCED_STRATEGY_DISPLAY_NAMES, ADVANCED_STRATEGY_SPECS, build_advanced_strategy, AdvancedAShareStrategy
 from aquant.strategy.optimizer import optimize_moving_average
+from aquant.research.us_quant import US_QUANT_TEST_SPEC, run_us_backtest, us_strategy_catalog, nautilus_runtime_status
+from aquant.us_strategy_center import us_strategy_catalog as us_center_catalog
+from aquant.us_strategy_service import USStrategyService
 
 
 INDEX_CODES = {
@@ -160,11 +167,13 @@ STRATEGY_CATALOG = [
 ]
 _HOT_CACHE = {"expires_at": 0.0, "items": FALLBACK_HOT_STOCKS, "source": "Fallback sample"}
 _BARS_CACHE: dict[tuple[str, str, str, str], tuple[float, dict[str, object]]] = {}
+_PAPER_QUOTE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
+_PAPER_MARK_CACHE = PaperQuoteCache()
 US_INDEX_SYMBOLS = [
-    ("S&P 500", "^GSPC"),
-    ("Nasdaq", "^IXIC"),
-    ("Dow Jones", "^DJI"),
-    ("Russell 2000", "^RUT"),
+    ("S&P 500 ETF", "SPY"),
+    ("Nasdaq 100 ETF", "QQQ"),
+    ("Dow Jones ETF", "DIA"),
+    ("Russell 2000 ETF", "IWM"),
 ]
 US_HOT_SYMBOLS = [
     ("NVDA", "NVIDIA"),
@@ -181,14 +190,21 @@ US_HOT_SYMBOLS = [
 ]
 US_SYMBOL_CATALOG = [{"symbol": symbol, "name": name, "market": "美股"} for symbol, name in US_HOT_SYMBOLS]
 US_MARKET_OVERVIEW_FALLBACK = [
-    {"name": "S&P 500", "price": 0.0, "pct": 0.0, "amount": 0.0},
-    {"name": "Nasdaq", "price": 0.0, "pct": 0.0, "amount": 0.0},
-    {"name": "Dow Jones", "price": 0.0, "pct": 0.0, "amount": 0.0},
-    {"name": "Russell 2000", "price": 0.0, "pct": 0.0, "amount": 0.0},
+    {"name": "S&P 500 ETF", "price": 0.0, "pct": 0.0, "amount": 0.0},
+    {"name": "Nasdaq 100 ETF", "price": 0.0, "pct": 0.0, "amount": 0.0},
+    {"name": "Dow Jones ETF", "price": 0.0, "pct": 0.0, "amount": 0.0},
+    {"name": "Russell 2000 ETF", "price": 0.0, "pct": 0.0, "amount": 0.0},
 ]
 US_HOT_STOCKS_FALLBACK = [{"symbol": symbol, "name": name, "price": 0.0, "pct": 0.0, "amount": 0.0} for symbol, name in US_HOT_SYMBOLS]
-_US_CACHE: dict[str, object] = {"expires_at": 0.0, "items": US_MARKET_OVERVIEW_FALLBACK}
-_US_HOT_CACHE: dict[str, object] = {"expires_at": 0.0, "items": US_HOT_STOCKS_FALLBACK}
+_US_CACHE: dict[str, object] = {"expires_at": 0.0, "items": US_MARKET_OVERVIEW_FALLBACK, "source": "Fallback sample"}
+_US_HOT_CACHE: dict[str, object] = {"expires_at": 0.0, "items": US_HOT_STOCKS_FALLBACK, "source": "Fallback sample"}
+_US_REFRESHING: set[str] = set()
+_US_QUANT_CACHE: dict[str, object] = {"expires_at": 0.0, "payload": {"status": "warming", "items": []}}
+US_UNDER_100_UNIVERSE = [
+    "SOFI", "RIVN", "LCID", "NIO", "BAC", "PFE", "PYPL", "SNAP", "T", "VZ",
+    "CCL", "MARA", "RBLX", "XLF", "XLE", "F", "GM", "INTC", "PLTR", "AMD",
+    "AAL", "UAL", "DKNG", "HOOD", "UBER", "PINS", "ET", "KVUE",
+]
 
 
 def _normalize_market(market: str | None) -> str:
@@ -215,7 +231,15 @@ def _normalize_market_symbol(symbol: str, market: str) -> str:
 
 
 def _market_provider_name(market: str) -> str:
-    return DataProviderName.GLOBAL_STOCK.value if _normalize_market(market) == "us" else DataProviderName.THS_API.value
+    if _normalize_market(market) == "us":
+        return DataProviderName.US_STOCK.value
+    configured = os.getenv("AQUANT_DATA_PROVIDER", "ths_api").strip().lower()
+    allowed = {
+        DataProviderName.THS_API.value,
+        DataProviderName.TUSHARE.value,
+        DataProviderName.AKSHARE.value,
+    }
+    return configured if configured in allowed else DataProviderName.THS_API.value
 
 
 def _compute_quote_item(name: str, symbol: str, provider_name: str) -> dict[str, float | str] | None:
@@ -224,6 +248,23 @@ def _compute_quote_item(name: str, symbol: str, provider_name: str) -> dict[str,
         tushare_token=os.getenv("TUSHARE_TOKEN"),
         fuyao_token=os.getenv("FUYAO_TOKEN") or os.getenv("FUYAO_API_KEY") or os.getenv("API_KEY"),
     )
+    if provider_name == DataProviderName.US_STOCK.value:
+        quote_reader = getattr(provider, "quote", None)
+        if callable(quote_reader):
+            try:
+                quote = quote_reader(symbol)
+                if quote:
+                    return {
+                        "name": str(quote.get("name") or name),
+                        "price": float(quote.get("latestClose") or 0),
+                        "pct": float(quote.get("changePct") or 0),
+                        "amount": float(quote.get("amount") or 0) / 100_000_000,
+                        "symbol": symbol,
+                        "asOf": str(quote.get("asOf") or ""),
+                        "dataSource": "Futu OpenD",
+                    }
+            except Exception:
+                pass
     end = date.today()
     start = end - timedelta(days=12)
     bars = provider.daily_bars(symbol, start.isoformat(), end.isoformat()).sort_values("trade_date").reset_index(drop=True)
@@ -233,7 +274,7 @@ def _compute_quote_item(name: str, symbol: str, provider_name: str) -> dict[str,
     previous = float(bars.iloc[-2]["close"]) if len(bars) > 1 else latest
     pct = 0.0 if previous == 0 else (latest / previous - 1)
     amount = float(bars.iloc[-1].get("amount", 0) or 0)
-    return {"name": name, "price": latest, "pct": pct, "amount": amount}
+    return {"name": name, "price": latest, "pct": pct, "amount": amount / 100_000_000 if provider_name == DataProviderName.US_STOCK.value else amount, "symbol": symbol, "dataSource": "Futu OpenD" if provider_name == DataProviderName.US_STOCK.value else provider_name}
 
 
 def store() -> PortfolioStore:
@@ -281,7 +322,7 @@ def account_from_token(token: str, *, store: PortfolioStore | None = None) -> Ac
         if int(payload["expires_at"]) < int(time.time()):
             raise ValueError("expired token")
     except Exception as exc:
-        raise PermissionError("登录已失效，请重新登录。") from exc
+        raise PermissionError("请先登录后使用；如果已经登录，请重新登录。") from exc
     return (store or globals()["store"]()).get_account(account_id)
 
 
@@ -307,26 +348,45 @@ def _row_to_item(row: pd.Series) -> dict[str, float | str]:
     }
 
 
+def _refresh_us_quote_cache(kind: str) -> None:
+    """Refresh US dashboard data off the request thread.
+
+    The first request returns the last snapshot immediately; this worker then
+    updates the snapshot from Futu OpenD.  That keeps a slow quote context from
+    blocking the dashboard or creating a thundering herd on cache expiry.
+    """
+    cache = _US_CACHE if kind == "overview" else _US_HOT_CACHE
+    if kind in _US_REFRESHING:
+        return
+    _US_REFRESHING.add(kind)
+    try:
+        targets = US_INDEX_SYMBOLS if kind == "overview" else US_HOT_SYMBOLS
+        rows: list[dict[str, float | str]] = []
+        with ThreadPoolExecutor(max_workers=min(6, len(targets))) as executor:
+            futures = [executor.submit(_compute_quote_item, name, symbol, DataProviderName.US_STOCK.value) for symbol, name in targets] if kind == "hot" else [executor.submit(_compute_quote_item, name, symbol, DataProviderName.US_STOCK.value) for name, symbol in targets]
+            for future in as_completed(futures):
+                try:
+                    item = future.result()
+                except Exception:
+                    item = None
+                if item:
+                    rows.append(item if kind == "overview" else {"symbol": str(item.get("symbol") or ""), **item})
+        if rows:
+            if kind == "hot":
+                rows.sort(key=lambda item: float(item.get("amount") or 0), reverse=True)
+            cache["items"] = rows
+            cache["source"] = "Futu OpenD"
+            cache["expires_at"] = time.time() + (10 if kind == "overview" else 20)
+    finally:
+        _US_REFRESHING.discard(kind)
+
+
 def market_overview_items(market: str = "cn") -> list[dict[str, float | str]]:
     if _normalize_market(market) == "us":
         now = time.time()
-        if now < float(_US_CACHE["expires_at"]):
-            return list(_US_CACHE["items"])  # type: ignore[arg-type]
-        items: list[dict[str, float | str]] = []
-        for name, symbol in US_INDEX_SYMBOLS:
-            try:
-                quote = _compute_quote_item(name, symbol, DataProviderName.GLOBAL_STOCK.value)
-            except Exception:
-                quote = None
-            if quote is not None:
-                items.append(quote)
-        if not items:
-            items = US_MARKET_OVERVIEW_FALLBACK
-            _US_CACHE["source"] = "Fallback sample"
-        else:
-            _US_CACHE["source"] = "Global stock data"
-        _US_CACHE["items"] = items
-        _US_CACHE["expires_at"] = now + 15
+        items = list(_US_CACHE["items"])  # type: ignore[arg-type]
+        if now >= float(_US_CACHE["expires_at"]):
+            threading.Thread(target=_refresh_us_quote_cache, args=("overview",), daemon=True).start()
         return items
 
     now = time.time()
@@ -352,38 +412,9 @@ def market_overview_items(market: str = "cn") -> list[dict[str, float | str]]:
 def hot_stocks_items(market: str = "cn") -> list[dict[str, float | str]]:
     if _normalize_market(market) == "us":
         now = time.time()
-        if now < float(_US_HOT_CACHE["expires_at"]):
-            return list(_US_HOT_CACHE["items"])  # type: ignore[arg-type]
-        items: list[dict[str, float | str]] = []
-        try:
-            items = GlobalStockDataProvider(timeout=8).market_stock_list("us", limit=20)
-        except Exception:
-            items = []
-        provider_items = items
-        items = []
-        for symbol, name in US_HOT_SYMBOLS:
-            try:
-                quote = _compute_quote_item(name, symbol, DataProviderName.GLOBAL_STOCK.value)
-            except Exception:
-                quote = None
-            if quote is not None:
-                items.append({"symbol": symbol, **quote})
-        seen_symbols = {str(item.get("symbol", "")).upper() for item in items}
-        for item in provider_items:
-            symbol = str(item.get("symbol", "")).upper()
-            if symbol and symbol not in seen_symbols:
-                items.append(item)
-                seen_symbols.add(symbol)
-            if len(items) >= 20:
-                break
-        if not items:
-            items = US_HOT_STOCKS_FALLBACK
-            _US_HOT_CACHE["source"] = "Fallback sample"
-        else:
-            items = sorted(items, key=lambda item: float(item["amount"]), reverse=True)
-            _US_HOT_CACHE["source"] = "Global stock data"
-        _US_HOT_CACHE["items"] = items
-        _US_HOT_CACHE["expires_at"] = now + 30
+        items = list(_US_HOT_CACHE["items"])  # type: ignore[arg-type]
+        if now >= float(_US_HOT_CACHE["expires_at"]):
+            threading.Thread(target=_refresh_us_quote_cache, args=("hot",), daemon=True).start()
         return items
 
     now = time.time()
@@ -487,7 +518,31 @@ def _safe_int(value: object, default: int = 0) -> int:
 def _nullable_float(value: object) -> float | None:
     if value is None or pd.isna(value):
         return None
-    return float(value)
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _safe_bool(value: object, default: bool = False) -> bool:
+    """Normalize vendor/JSON booleans without treating ``"false"`` as true."""
+    if value is None or pd.isna(value):
+        return default
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "y", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "n", "off", "", "none", "null", "nan"}:
+            return False
+    return bool(value)
+
+
+def _nullable_bool(value: object) -> bool | None:
+    """Preserve an unknown vendor boolean instead of inventing ``False``."""
+    if value is None or pd.isna(value):
+        return None
+    return _safe_bool(value)
 
 
 def _normalize_symbol_and_name(raw_symbol: str, raw_name: str = "") -> tuple[str, str]:
@@ -758,19 +813,32 @@ def _optional_price(value: object) -> float | None:
     return price if price > 0 else None
 
 
+GITHUB_STRATEGY_NAMES = {"GitHub 动量因子", "GitHub 低波动因子", "GitHub 量价技术评分", "GitHub Skills 技术融合"}
+
+
 def strategy_catalog_payload() -> list[dict[str, object]]:
     advanced = [
         {"name": ADVANCED_STRATEGY_DISPLAY_NAMES[key], "strategyKey": key, "type": category, "description": description, "signals": ["历史K线因子评分", "T+1信号执行", "交易成本与风险过滤"]}
         for key, category, description in ADVANCED_STRATEGY_SPECS
     ]
-    return STRATEGY_CATALOG + advanced + [
+    try:
+        from .github_skills.adapter import research_catalog
+        github_catalog = research_catalog()
+    except Exception:
+        github_catalog = []
+    from aquant.cn_strategy_contract import annotate_catalog
+    from aquant.cn_manager_runtime import catalog as manager_catalog
+    registered = annotate_catalog(STRATEGY_CATALOG + advanced + us_strategy_catalog() + github_catalog + [
         {
             "name": "A股趋势动量策略",
             "type": "A股专用",
             "description": "收盘后结合 MA20/MA60、20日突破、成交量确认、涨跌停和停牌过滤，适配 A 股 T+1 交易规则。",
             "signals": ["突破20日高点", "MA20高于MA60", "成交量至少为20日均量1.2倍", "跌破MA20或回撤8%退出"],
         }
-    ]
+    ])
+    managers=manager_catalog()
+    names={item["name"] for item in managers}
+    return managers + [item for item in registered if item.get("name") not in names]
 
 
 def symbol_search_payload(query: str, limit: int = 8, market: str = "cn") -> list[dict[str, str]]:
@@ -875,7 +943,13 @@ def bars_payload(
     payload = {
         "symbol": normalized_symbol,
         "isReal": True,
-        "dataSource": "THS Financial API" if normalized_market == "cn" else "Sina/Yahoo Finance",
+        "dataSource": (
+            {"ths_api": "THS Financial API", "tushare": "Tushare Pro", "akshare": "AKShare"}.get(
+                effective_provider_name, effective_provider_name
+            )
+            if normalized_market == "cn"
+            else "Futu OpenD"
+        ),
         "quote": {
             "latestDate": None if quote["latest_date"] is None else str(quote["latest_date"]),
             "latestClose": round(float(quote["latest_close"]), 4),
@@ -897,7 +971,14 @@ def bars_payload(
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": float(row["volume"]),
-                "amount": float(row.get("amount", 0) or 0),
+                "amount": _safe_float(row.get("amount")),
+                # These fields are execution inputs, not presentation metadata.
+                # Keep JSON-native types so a remote paper-trading worker can
+                # reconstruct the same bar the provider returned.
+                "adj_factor": _nullable_float(row.get("adj_factor")),
+                "is_suspended": _nullable_bool(row.get("is_suspended")),
+                "limit_up": _nullable_float(row.get("limit_up")),
+                "limit_down": _nullable_float(row.get("limit_down")),
             }
             for _, row in bars.iterrows()
         ],
@@ -908,6 +989,7 @@ def bars_payload(
                 "latestClose": round(float(realtime_quote.get("latestClose") or payload["quote"]["latestClose"]), 4),
                 "change": round(float(realtime_quote.get("change") or 0), 4),
                 "changePct": round(float(realtime_quote.get("changePct") or 0), 6),
+                "open": round(float(realtime_quote.get("open") or payload["quote"]["open"]), 4),
                 "high": round(float(realtime_quote.get("high") or payload["quote"]["high"]), 4),
                 "low": round(float(realtime_quote.get("low") or payload["quote"]["low"]), 4),
                 "volume": round(float(realtime_quote.get("volume") or payload["quote"]["volume"]), 2),
@@ -921,7 +1003,85 @@ def bars_payload(
 def intraday_bars_payload(symbol: str, frequency: str, *, market: str = "cn") -> dict[str, object]:
     normalized_market = _normalize_market(market)
     normalized_symbol = _normalize_market_symbol(symbol, normalized_market)
-    return intraday_unavailable(normalized_symbol, frequency.strip().lower(), normalized_market)
+    payload = intraday_unavailable(normalized_symbol, frequency.strip().lower(), normalized_market)
+    if normalized_market == "us":
+        try:
+            provider = create_market_data_provider(DataProviderName.US_STOCK.value)
+            reader = getattr(provider, "intraday_bars", None)
+            if not callable(reader):
+                raise RuntimeError("Futu OpenD intraday reader is unavailable")
+            frame = reader(normalized_symbol, frequency.strip().lower(), count=480)
+            bars = []
+            for _, row in frame.tail(480).iterrows():
+                bars.append({
+                    "date": str(row.get("trade_date") or ""),
+                    "open": float(row.get("open") or 0),
+                    "high": float(row.get("high") or 0),
+                    "low": float(row.get("low") or 0),
+                    "close": float(row.get("close") or 0),
+                    "volume": float(row.get("volume") or 0),
+                    "amount": float(row.get("amount") or 0),
+                })
+            return {
+                "status": "ok",
+                "isReal": bool(bars),
+                "dataSource": "Futu OpenD",
+                "updatedAt": int(time.time()),
+                "symbol": normalized_symbol,
+                "frequency": frequency.strip().lower(),
+                "bars": bars,
+                "message": "" if bars else "Futu OpenD returned no intraday bars",
+            }
+        except Exception as exc:
+            payload["dataSource"] = "Futu OpenD"
+            payload["message"] = str(exc)
+            return payload
+    if normalized_market == "cn":
+        from .cn_tushare import fetch_rt_minutes,FREQUENCIES
+        interval=FREQUENCIES.get(frequency.strip().lower())
+        if not interval:
+            payload.update(dataSource="Tushare Pro rt_min",message="不支持的分钟周期")
+            return payload
+        try:
+            result=fetch_rt_minutes([normalized_symbol],frequency=interval)
+        except ValueError:
+            payload.update(dataSource="Tushare Pro rt_min",message="当前分钟接口只支持沪深股票")
+            return payload
+        bars=result.get("items",[])
+        return {"status":"ok" if bars else "unavailable", "isReal":bool(bars), "dataSource":"Tushare Pro rt_min", "updatedAt":int(time.time()), "symbol":normalized_symbol, "frequency":frequency.strip().lower(), "bars":bars, "source_time":result.get("source_time"), "freshness_status":result.get("status"), "coverage":"latest_minute_snapshot_only", "message":"最新分钟快照，仅包含接口实际返回的分钟；非全天完整分钟线，不用于重算日线策略。" if bars else "Tushare 分钟数据暂不可用；不生成替代或模拟行情。"}
+    return payload
+
+
+def _us_center_daily(symbol: str) -> dict[str, object]:
+    provider=create_market_data_provider(DataProviderName.US_STOCK.value)
+    frame=provider.daily_bars(symbol,(date.today()-timedelta(days=540)).isoformat(),date.today().isoformat())
+    if not isinstance(frame,pd.DataFrame):raise RuntimeError("US daily frame unavailable")
+    return {"isReal":not frame.empty,"dataSource":"Futu OpenD","bars":frame.to_dict("records")}
+
+
+def _us_center_minutes(symbol: str) -> dict[str, object]:
+    # Existing presentation provider synthesizes amount=close*volume when
+    # turnover is missing. Read raw fields here; research VWAP must not use it.
+    provider=create_market_data_provider(DataProviderName.US_STOCK.value)
+    api=provider._api()
+    ctx=provider._context()
+    try:
+        code="US."+provider._ticker(symbol)
+        ret,_=ctx.subscribe([code],[api.SubType.K_1M],session=api.Session.RTH,subscribe_push=False)
+        if ret!=api.RET_OK:raise RuntimeError("US minute subscription unavailable")
+        ret,raw=ctx.get_cur_kline(code,num=480,ktype=api.KLType.K_1M,autype=api.AuType.QFQ)
+        if ret!=api.RET_OK or not isinstance(raw,pd.DataFrame):raise RuntimeError("US raw minutes unavailable")
+        rows=[]
+        for row in raw.to_dict("records"):
+            item={k:row.get(k) for k in ["open","high","low","close","volume"]}
+            item["date"]=str(row.get("time_key",""))
+            if "turnover" in row:item["turnover"]=row["turnover"]
+            rows.append(item)
+        return {"isReal":bool(rows),"dataSource":"Futu OpenD raw turnover","bars":rows}
+    finally:provider._close(ctx)
+
+
+US_STRATEGY_SERVICE = USStrategyService(_us_center_daily, _us_center_minutes)
 
 
 def ths_research_payload(path: str, params: dict[str, object], *, label: str) -> dict[str, object]:
@@ -1021,21 +1181,61 @@ def pause_alert_payload(token: str, alert_id: int) -> dict[str, object]:
 
 
 def _bars_frame_from_payload(bars_result: dict[str, object]) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
+    items = bars_result.get("bars")
+    if not isinstance(items, list):
+        raise ValueError("bars payload must contain a bars list")
+
+    rows: list[dict[str, object]] = []
+    optional_values: dict[str, list[float | None]] = {
+        "adj_factor": [],
+        "limit_up": [],
+        "limit_down": [],
+    }
+    suspension_values: list[bool | None] = []
+    for raw_item in items:
+        if not isinstance(raw_item, dict):
+            raise ValueError("each bars payload item must be an object")
+        rows.append(
             {
-                "symbol": bars_result["symbol"],
-                "trade_date": item["date"],
-                "open": item["open"],
-                "high": item["high"],
-                "low": item["low"],
-                "close": item["close"],
-                "volume": item["volume"],
-                "amount": item["amount"],
+                "symbol": str(bars_result["symbol"]),
+                "trade_date": raw_item["date"],
+                "open": _safe_float(raw_item.get("open")),
+                "high": _safe_float(raw_item.get("high")),
+                "low": _safe_float(raw_item.get("low")),
+                "close": _safe_float(raw_item.get("close")),
+                "volume": _safe_float(raw_item.get("volume")),
+                "amount": _safe_float(raw_item.get("amount")),
+                "is_suspended": _nullable_bool(raw_item.get("is_suspended")),
             }
-            for item in bars_result["bars"]
-        ]
+        )
+        suspension_values.append(_nullable_bool(raw_item.get("is_suspended")))
+        for field in optional_values:
+            optional_values[field].append(_nullable_float(raw_item.get(field)))
+
+    frame = pd.DataFrame(
+        rows,
+        columns=[
+            "symbol",
+            "trade_date",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "amount",
+            "adj_factor",
+            "is_suspended",
+            "limit_up",
+            "limit_down",
+        ],
     )
+    # Pandas normally converts optional floats to NaN.  BacktestEngine uses
+    # ``is not None`` for exchange limits, so retain actual None values.
+    for field, values in optional_values.items():
+        frame[field] = pd.Series(values, dtype=object)
+    if not frame.empty:
+        frame["is_suspended"] = pd.Series(suspension_values, dtype=object)
+    return frame
 
 
 def consensus_payload(symbol: str, *, market: str = "us", days: int = 180) -> dict[str, object]:
@@ -1062,6 +1262,46 @@ def strategy_analysis_payload(
     days: int = 180,
     market: str = "cn",
 ) -> dict[str, object]:
+    if _normalize_market(market) == "cn":
+        from aquant.cn_strategy_lab import analysis
+        return analysis(symbol, strategy_name)
+    if strategy_name in GITHUB_STRATEGY_NAMES:
+        from .github_skills.adapter import research_result
+        if _normalize_market(market) != "cn":
+            raise ValueError("该 GitHub 适配策略仅用于 A 股")
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        end = now.date() if (now.hour, now.minute) >= (15, 10) else now.date() - timedelta(days=1)
+        while end.weekday() >= 5:
+            end -= timedelta(days=1)
+        bars_result = bars_payload(symbol, (end-timedelta(days=max(days,430))).isoformat(), end.isoformat(), provider_name, market="cn")
+        bars = _bars_frame_from_payload(bars_result)
+        known = bars[pd.to_datetime(bars["trade_date"]).dt.date <= end] if not bars.empty else bars
+        result = research_result(str(bars_result["symbol"]),strategy_name,known,end,bars_result.get("dataSource","unknown"))
+        actual_date = str(pd.to_datetime(known["trade_date"]).max().date()) if not known.empty else None
+        result["data_quality"] = {"status": "ok" if actual_date == str(end) else "stale", "requested_completed_date": str(end), "last_observed_date": actual_date}
+        result["quote"] = bars_result["quote"]
+        return result
+    if _normalize_market(market) == "us" and strategy_name in {item["name"] for item in us_strategy_catalog()}:
+        end = date.today()
+        start = end - timedelta(days=max(days, 120))
+        bars_result = bars_payload(symbol, start.isoformat(), end.isoformat(), _market_provider_name("us"), market="us")
+        bars = _bars_frame_from_payload(bars_result)
+        run = run_us_backtest(bars, strategy_name)
+        position = float((run.get("equity") or [{"position": 0}])[-1].get("position") or 0)
+        action = "持有 / 偏强" if position > 0 else "空仓 / 观察"
+        return {
+            "symbol": str(bars_result["symbol"]),
+            "strategy": strategy_name,
+            "action": action,
+            "action_label": action,
+            "reason": run.get("strategyDescription", "") + f" 当前仓位 {position:.0%}；信号在收盘生成，次日开盘执行。",
+            "quote": bars_result["quote"],
+            "metrics": run.get("metrics", {}),
+            "validation": run.get("validation", {}),
+            "data_source": bars_result.get("dataSource"),
+            "data_as_of": run.get("dataAsOf"),
+        }
     if _normalize_market(market) == "us" and strategy_name == "32策略共识模型":
         consensus = consensus_payload(symbol, market=market, days=max(days, 180))
         counts = consensus["counts"]
@@ -1216,6 +1456,128 @@ def strategy_analysis_payload(
             pass
     return result
 
+def strategy_combination_payload(
+    symbols: str,
+    strategies: str,
+    *,
+    provider_name: str = DataProviderName.THS_API.value,
+    days: int = 180,
+    market: str = "cn",
+) -> dict[str, object]:
+    """Research-only multi-stock/multi-strategy scorecard.
+
+    This endpoint never writes the paper account and never changes the
+    autonomous router.  It gives the strategy-center a transparent vote table
+    for the stocks and strategies selected by the user.
+    """
+    if _normalize_market(market) == "cn":
+        from aquant.cn_strategy_lab import compare
+        return compare(symbols, strategies)
+    symbol_list = list(dict.fromkeys(item.strip().upper() for item in symbols.split(",") if item.strip()))[:20]
+    strategy_list = list(dict.fromkeys(item.strip() for item in strategies.split(",") if item.strip()))
+    available = set(STRATEGY_POLICY) | GITHUB_STRATEGY_NAMES | {name for _key, name, _description in ADVANCED_STRATEGY_SPECS} | {item["name"] for item in us_strategy_catalog()}
+    strategy_list = [name for name in strategy_list if name in available][:16]
+    if not symbol_list:
+        raise ValueError("请至少选择一只股票。")
+    if not strategy_list:
+        raise ValueError("请至少选择一个策略。")
+
+    def score_for(result: dict[str, object]) -> float:
+        if isinstance(result.get("score"), (int,float)):
+            return max(0.,min(100.,float(result["score"])))
+        for key in ("opportunity_score", "confidence_score", "trend_score"):
+            value = result.get(key)
+            if isinstance(value, (int, float)):
+                return max(0.0, min(100.0, float(value)))
+        action = str(result.get("action") or "")
+        if "卖出" in action or "减仓" in action:
+            return 25.0
+        if "买入" in action or "偏强" in action:
+            return 75.0
+        if "偏弱" in action:
+            return 35.0
+        return 50.0
+
+    items: list[dict[str, object]] = []
+    for symbol in symbol_list:
+        votes: list[dict[str, object]] = []
+        for strategy_name in strategy_list:
+            try:
+                result = strategy_analysis_payload(
+                    symbol,
+                    strategy_name,
+                    provider_name=provider_name,
+                    days=max(120, min(int(days), 720)),
+                    market=market,
+                )
+                votes.append({
+                    "strategy": strategy_name,
+                    "action": result.get("action") or "数据不足",
+                    "score": round(score_for(result), 2),
+                    "reason": result.get("reason") or "",
+                    "data_as_of": result.get("data_as_of") or result.get("quote", {}).get("latestDate"),
+                    "score_available": result.get("score_available", True),
+                    "logic_steps": result.get("logic_steps", []),
+                    "components": result.get("components", {}),
+                    "unavailable": result.get("unavailable", {}),
+                    "sources": result.get("sources", []),
+                })
+            except Exception as exc:
+                votes.append({
+                    "strategy": strategy_name,
+                    "action": "数据不可用",
+                    "score": 0.0,
+                    "reason": f"{type(exc).__name__}: {str(exc)[:120]}",
+                    "data_as_of": None,
+                    "score_available": False,
+                })
+        scores = [float(vote["score"]) for vote in votes if vote.get("score_available", True)]
+        combined_score = round(sum(scores) / len(scores), 2) if scores else 0.0
+        buy_votes = sum(1 for vote in votes if "买入" in str(vote["action"]) or "偏强" in str(vote["action"]))
+        sell_votes = sum(1 for vote in votes if "卖出" in str(vote["action"]) or "减仓" in str(vote["action"]))
+        if buy_votes > sell_votes and combined_score >= 65:
+            combined_action = "组合偏强"
+        elif sell_votes > buy_votes and combined_score <= 40:
+            combined_action = "组合偏弱"
+        else:
+            combined_action = "继续观察"
+        if not scores:
+            combined_action = "数据不足"
+        items.append({
+            "symbol": symbol,
+            "strategies": votes,
+            "combined": {
+                "score": combined_score,
+                "action": combined_action,
+                "buy_votes": buy_votes,
+                "sell_votes": sell_votes,
+                "total_votes": len(votes),
+                "scored_votes": len(scores),
+                "score_available": bool(scores),
+                "method": "available_strategy_score_mean; missing scores excluded",
+                "overlap_notice": "GitHub融合与子因子同时选择会重复计权；组合分不是胜率",
+            },
+        })
+    ranked = sorted((item for item in items if item["combined"]["score_available"]), key=lambda item: -item["combined"]["score"])[:10]
+    total_score = sum(float(item["combined"]["score"]) for item in ranked)
+    for item in items:
+        item["combined"]["target_weight_cap"] = 0.0
+    if total_score > 0:
+        for item in ranked:
+            item["combined"]["target_weight_cap"] = min(.1, .8 * float(item["combined"]["score"]) / total_score)
+    return {
+        "status": "ok",
+        "mode": "research_only",
+        "symbols": symbol_list,
+        "strategies": strategy_list,
+        "items": items,
+        "allocation": {"max_single_position": .1, "max_total_exposure": .8, "max_holdings": 10,
+                       "cash_weight": 1-sum(item["combined"]["target_weight_cap"] for item in items),
+                       "method": "proportional_available_scores_then_cap; residual_cash_retained"},
+        "data_source": "Tushare Pro" if _market_provider_name(market) == DataProviderName.TUSHARE.value else _market_provider_name(market),
+    }
+
+
 def backtest_payload(
     symbol: str,
     strategy_name: str,
@@ -1224,6 +1586,24 @@ def backtest_payload(
     days: int = 360,
     market: str = "cn",
 ) -> dict[str, object]:
+    if _normalize_market(market) == "us":
+        end = date.today()
+        start = end - timedelta(days=days)
+        bars_result = bars_payload(symbol, start.isoformat(), end.isoformat(), provider_name, market=market)
+        bars = _bars_frame_from_payload(bars_result)
+        result = run_us_backtest(bars, strategy_name)
+        result.update(
+            {
+                "symbol": str(bars_result["symbol"]),
+                "dataSource": bars_result.get("dataSource", "Yahoo Finance"),
+                "dataAsOf": bars_result.get("quote", {}).get("latestDate") or result.get("dataAsOf"),
+                "strategyVersion": "us_quant_v1",
+                "strategyParameterVersion": "us_quant_defaults_v1",
+                "dataVersion": "provider_daily_ohlcv",
+                "adjustmentVersion": "provider_default",
+            }
+        )
+        return result
     end = date.today()
     start = end - timedelta(days=days)
     bars_result = bars_payload(symbol, start.isoformat(), end.isoformat(), provider_name, market=market)
@@ -1374,36 +1754,6 @@ def screener_payload(symbols: str, *, provider_name: str = DataProviderName.THS_
     candidates = [item.strip().upper() for item in symbols.replace("\n", ",").split(",") if item.strip()]
     if not candidates:
         candidates = ["AAPL", "NVDA", "MSFT"] if _normalize_market(market) == "us" else ["000001.SZ", "600519.SH", "300750.SZ", "300059.SZ", "002402.SZ"]
-    rows = []
-    for symbol in candidates[:12]:
-        try:
-            analysis = strategy_analysis_payload(symbol, "双均线趋势策略", provider_name=provider_name, days=220, market=market)
-            quote = analysis["quote"]
-            score = 50
-            score += 12 if quote["latestClose"] >= quote["ma20"] else -8
-            score += 8 if quote["ma5"] >= quote["ma20"] else -6
-            score += 6 if quote["changePct"] >= 0 else -4
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "name": next((item["name"] for item in (US_SYMBOL_CATALOG if _normalize_market(market) == "us" else SYMBOL_CATALOG) if item["symbol"] == symbol), symbol),
-                    "score": max(0, min(100, int(score))),
-                    "latestClose": quote["latestClose"],
-                    "changePct": quote["changePct"],
-                    "signal": analysis["action"],
-                    "reason": analysis["reason"],
-                }
-            )
-        except Exception as exc:
-            rows.append({"symbol": symbol, "name": symbol, "score": 0, "latestClose": 0, "changePct": 0, "signal": "数据异常", "reason": str(exc)})
-    rows.sort(key=lambda item: item["score"], reverse=True)
-    return {"items": rows}
-
-
-def screener_payload(symbols: str, *, provider_name: str = DataProviderName.THS_API.value, market: str = "cn") -> dict[str, object]:
-    candidates = [item.strip().upper() for item in symbols.replace("\n", ",").split(",") if item.strip()]
-    if not candidates:
-        candidates = ["AAPL", "NVDA", "MSFT"] if _normalize_market(market) == "us" else ["000001.SZ", "600519.SH", "300750.SZ", "300059.SZ", "002402.SZ"]
     targets = candidates[:12]
 
     def scan_symbol(symbol: str) -> dict[str, object]:
@@ -1466,6 +1816,93 @@ def screener_payload(symbols: str, *, provider_name: str = DataProviderName.THS_
     return {"items": rows}
 
 
+def _us_board_row(symbol: str, max_price: float) -> dict[str, object] | None:
+    provider = create_market_data_provider(DataProviderName.US_STOCK.value)
+    quote_reader = getattr(provider, "quote", None)
+    quote = quote_reader(symbol) if callable(quote_reader) else None
+    if not quote:
+        return None
+    latest = float(quote.get("latestClose") or 0)
+    if latest <= 0 or latest > max_price:
+        return None
+    end = date.today()
+    bars = provider.daily_bars(symbol, (end - timedelta(days=540)).isoformat(), end.isoformat())
+    if len(bars) < 80:
+        return None
+    strategy_rows = []
+    for strategy_name in ("美股趋势动量", "美股多因子趋势组合"):
+        result = run_us_backtest(bars, strategy_name)
+        metrics = result.get("metrics", {})
+        oos = result.get("validation", {}).get("outOfSample", {})
+        strategy_rows.append({
+            "strategy": strategy_name,
+            "totalReturn": metrics.get("totalReturn", 0),
+            "oosReturn": oos.get("totalReturn", 0),
+            "maxDrawdown": metrics.get("maxDrawdown", 0),
+            "position": (result.get("equity") or [{}])[-1].get("position", 0),
+            "action": (result.get("trades") or [{}])[-1].get("action", "观望"),
+            "dataAsOf": result.get("dataAsOf"),
+        })
+    oos_values = [float(item["oosReturn"] or 0) for item in strategy_rows]
+    drawdowns = [abs(float(item["maxDrawdown"] or 0)) for item in strategy_rows]
+    positions = [float(item["position"] or 0) for item in strategy_rows]
+    # Rank by forward holdout performance and risk-adjusted persistence, not by
+    # today's price jump alone.  A current long signal cannot rescue a deeply
+    # negative OOS return or a very large historical drawdown.
+    score = max(0, min(100, round(50 + 180 * sum(oos_values) / len(oos_values) + 20 * sum(positions) / len(positions) + 100 * float(quote.get("changePct") or 0) - 80 * sum(drawdowns) / len(drawdowns))))
+    actions = [str(item["action"]) for item in strategy_rows]
+    action = "组合观察" if all(item == "观望" for item in actions) else ("组合偏多" if sum(positions) >= 0.95 else "组合偏空/观望")
+    return {
+        "symbol": symbol,
+        "name": str(quote.get("name") or symbol),
+        "latestClose": latest,
+        "changePct": float(quote.get("changePct") or 0),
+        "score": score,
+        "signal": action,
+        "strategies": strategy_rows,
+        "asOf": str(quote.get("asOf") or ""),
+        "dataSource": "Futu OpenD",
+        "paperOnly": True,
+    }
+
+
+def _refresh_us_quant_board(max_price: float) -> None:
+    try:
+        rows: list[dict[str, object]] = []
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [executor.submit(_us_board_row, symbol, max_price) for symbol in US_UNDER_100_UNIVERSE]
+            for future in as_completed(futures):
+                try:
+                    row = future.result()
+                except Exception:
+                    row = None
+                if row:
+                    rows.append(row)
+        rows.sort(key=lambda item: float(item.get("score") or 0), reverse=True)
+        _US_QUANT_CACHE["payload"] = {
+            "status": "ok" if rows else "unavailable",
+            "market": "us",
+            "maxPrice": max_price,
+            "items": rows[:12],
+            "dataSource": "Futu OpenD",
+            "updatedAt": int(time.time()),
+            "paperOnly": True,
+            "methodology": "540日历史日线；次日开盘成交；趋势动量与多因子组合各50%；含交易成本/滑点；仅研究排序，不构成买卖指令。",
+        }
+        _US_QUANT_CACHE["expires_at"] = time.time() + 300
+    finally:
+        _US_REFRESHING.discard("quant")
+
+
+def us_quant_board_payload(max_price: float = 100.0) -> dict[str, object]:
+    max_price = max(1.0, min(float(max_price), 1000.0))
+    payload = dict(_US_QUANT_CACHE["payload"])  # type: ignore[arg-type]
+    if time.time() >= float(_US_QUANT_CACHE["expires_at"]) and "quant" not in _US_REFRESHING:
+        _US_REFRESHING.add("quant")
+        threading.Thread(target=_refresh_us_quant_board, args=(max_price,), daemon=True).start()
+    return payload
+
+
 def journal_payload(token: str, *, store: PortfolioStore | None = None) -> dict[str, object]:
     current_store = store or globals()["store"]()
     account = account_from_token(token, store=current_store)
@@ -1485,6 +1922,229 @@ def research_signals_payload(symbol: str = "", limit: int = 50, *, store: Resear
 
 def research_model_status_payload() -> dict[str, object]:
     return {"status": "ok", "model": model_status()}
+
+
+def _fetch_paper_mark_quote(symbol: str) -> dict[str, object] | None:
+    """Background display-only snapshot; never touches execution or the ledger."""
+    provider = create_market_data_provider(
+        _market_provider_name("cn"),
+        tushare_token=os.getenv("TUSHARE_TOKEN"),
+        fuyao_token=os.getenv("FUYAO_TOKEN") or os.getenv("FUYAO_API_KEY") or os.getenv("API_KEY"),
+    )
+    if hasattr(provider, "timeout"):
+        provider.timeout = min(float(provider.timeout), 8)
+    reader = getattr(provider, "quote", None)
+    return reader(symbol) if callable(reader) else None
+
+
+def paper_trading_status_payload(store_: PaperTradingStore | None = None, *, account_name: str | None = None) -> dict[str, object]:
+    """Read-only telemetry for the system paper account; no live-broker path exists."""
+    worker_account = os.getenv("AQUANT_PAPER_ACCOUNT", "system-paper-v1").strip() or "system-paper-v1"
+    account_name = account_name or os.getenv("AQUANT_PAPER_DISPLAY_ACCOUNT", "").strip() or worker_account
+    if account_name not in {worker_account, "system-paper-target-scenario-2026q3"}:
+        raise ValueError("不支持的纸面账户")
+    target_active = account_name == "system-paper-target-scenario-2026q3" and os.getenv("AQUANT_PAPER_TARGET_ENABLED", "false").lower() in {"true","1","yes"}
+    is_scenario = account_name == "system-paper-target-scenario-2026q3" and not target_active
+    current_store = store_ or PaperTradingStore()
+    payload = current_store.status(account_name)
+    paper_account = current_store.account(account_name)
+    # The automatic account is autonomous: strategy settings saved by the
+    # research UI never constrain its daily router.
+    enabled_strategies = list(STRATEGY_POLICY)
+    candidates = payload.get("candidates", []) if isinstance(payload.get("candidates"), list) else []
+    latest_candidate_date = max((str(item.get("trade_date") or "") for item in candidates), default="")
+    latest_candidates = [item for item in candidates if str(item.get("trade_date") or "") == latest_candidate_date]
+    positions = payload.get("positions", []) if isinstance(payload.get("positions"), list) else []
+    quote_status = {
+        "enabled": not is_scenario and os.getenv("AQUANT_PAPER_LIVE_QUOTES", "false").strip().lower() in {"1", "true", "yes"},
+        "available": False,
+        "source": "账本最近标记价",
+        "refreshed_at": None,
+        "refreshing": False,
+        "unavailable_count": 0,
+        "valuation_mode": "ledger_last_mark",
+    }
+    if quote_status["enabled"] and positions:
+        for position in positions:
+            symbol = str(position.get("symbol") or "").upper()
+            if not symbol:
+                continue
+            mark_state = _PAPER_MARK_CACHE.get(symbol, _fetch_paper_mark_quote)
+            quote = mark_state["quote"]
+            quote_status["refreshing"] = bool(quote_status["refreshing"] or mark_state["refreshing"])
+            if quote:
+                position["last_price"] = round(float(quote.get("latestClose") or position.get("last_price") or 0), 4)
+                position["price_as_of"] = quote.get("quoteAsOf") or None
+                position["price_source"] = quote.get("dataSource") or "Tushare Pro realtime_quote"
+                quote_status["available"] = True
+                quote_status["source"] = position["price_source"]
+                quote_status["refreshed_at"] = max(int(quote_status["refreshed_at"] or 0), int(mark_state["refreshed_at"] or 0)) or None
+            else:
+                position["price_as_of"] = None
+                position["price_source"] = "账本最近标记价"
+                quote_status["unavailable_count"] += 1
+        quote_status["valuation_mode"] = "mixed_snapshot_and_ledger" if quote_status["available"] and quote_status["unavailable_count"] else "snapshot" if quote_status["available"] else "ledger_last_mark"
+    strategy_results = []
+    for strategy_name in STRATEGY_POLICY:
+        rows: list[dict[str, object]] = []
+        scores: list[float] = []
+        for item in latest_candidates:
+            votes = item.get("strategy_votes") if isinstance(item.get("strategy_votes"), list) else []
+            matched = [vote for vote in votes if isinstance(vote, dict) and str(vote.get("strategy") or "") == strategy_name]
+            if matched:
+                rows.append(item)
+                scores.extend(float(vote.get("score") or 0) for vote in matched)
+            elif not votes and str(item.get("strategy_name") or "") == strategy_name:
+                rows.append(item)
+                scores.append(float(item.get("selection_score") or 0))
+        strategy_positions = [item for item in positions if str(item.get("strategy_name") or "") == strategy_name]
+        strategy_results.append(
+            {
+                "strategy": strategy_name,
+                "enabled": strategy_name in enabled_strategies,
+                "score": round(max(scores, default=0.0), 2),
+                "candidate_count": len(rows),
+                "selected_count": sum(1 for item in rows if bool(item.get("selected"))),
+                "position_count": len(strategy_positions),
+                "execution_supported": strategy_name != "32策略共识模型",
+            }
+        )
+    enabled_scores = [float(item["score"]) for item in strategy_results if bool(item["enabled"]) and int(item["candidate_count"]) > 0]
+    combined_score = round(sum(enabled_scores) / len(enabled_scores), 2) if enabled_scores else 0.0
+    combined_result = "买入候选" if combined_score >= 70 else "持有/观察" if combined_score >= 50 else "暂不交易"
+    payload["configuration"] = {
+        "strategy": "自动策略路由 v3（系统自主组合）",
+        "execution": "signal_at_close_next_available_open",
+        "max_holdings": 10,
+        "dynamic_universe": os.getenv("AQUANT_PAPER_DYNAMIC_UNIVERSE", "false").strip().lower() in {"1", "true", "yes"},
+        "history_limit": min(100, max(1, int(os.getenv("AQUANT_PAPER_HISTORY_LIMIT", "50")))),
+        "min_turnover": float(os.getenv("AQUANT_PAPER_MIN_TURNOVER", "50000000")),
+        "max_industry_positions": max(1, int(os.getenv("AQUANT_PAPER_MAX_INDUSTRY_POSITIONS", "2"))),
+        "industry_risk_rule": "单一行业最多 2 个新建仓位；已有持仓保留并只做风险跟踪。",
+        "strategy_policy": STRATEGY_POLICY,
+        "available_strategies": list(STRATEGY_POLICY),
+        "execution_strategies": [name for name in STRATEGY_POLICY if name != "32策略共识模型"],
+        "enabled_strategies": enabled_strategies,
+        "autonomous": True,
+        "strategy_selection": "系统每天根据市场状态让匹配策略共同投票，自动汇总后决定买入、卖出或观望。",
+    }
+    from aquant.cn_strategy_contract import automatic_contract
+    payload["configuration"]["automatic_contract"] = automatic_contract()
+    from .cn_policy import enabled as policy_enabled, LIMITS, sleeve_usage
+    if policy_enabled() and paper_account is not None:
+        payload["configuration"].update(strategy="科技主池 + 独立防御仓 v1", execution="frozen_daily_intraday_confirmation", strategy_selection="已完成日线条件筛选；盘中使用有效当前报价复核原入场区间与风险线。GitHub 融合分仅作影子对照。")
+        monitor = {"policy":"tech_core_v1", "limits": LIMITS, "aggregate_limit":.40, "usage_cny":sleeve_usage(current_store,paper_account.id,{}), "checks":[], "intraday":{}, "news":{}}
+        with current_store._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_entry_checks'").fetchone():
+                monitor["checks"]=[dict(row) for row in db.execute("SELECT * FROM paper_entry_checks WHERE account_id=? ORDER BY observed_at DESC LIMIT 30",(paper_account.id,))]
+        for key,filename in [("intraday","cn-intraday-status.json"),("news","cn-news-status.json"),("tushare","cn-tushare-status.json"),("events","cn-event-review-status.json")]:
+            try:
+                path=current_store.path.parent / filename
+                if path.exists() and path.stat().st_size<1500000:
+                    value=json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(value,dict):monitor[key]=value
+            except (OSError,ValueError):
+                monitor[key]={"status":"unavailable"}
+        from aquant.order_times import decorate_orders
+        with current_store._connect() as db:
+            evidence = {}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_intraday_fill_evidence'").fetchone():
+                evidence = {row["order_id"]:dict(row) for row in db.execute("SELECT e.* FROM paper_intraday_fill_evidence e JOIN paper_orders o ON o.id=e.order_id WHERE o.account_id=?",(paper_account.id,))}
+        decorate_orders(payload.get("orders",[]),evidence)
+        from aquant.cn_portfolio_guard import read_guard
+        with current_store._connect() as db:
+            monitor["portfolio_guard"] = read_guard(db,paper_account.id)
+        monitor["governance_enabled"] = os.getenv("AQUANT_CN_GOVERNANCE","false").lower()=="true"
+        from aquant.cn_skill_experiment import ROLES
+        from aquant.cn_intraday_signal_research import readiness
+        monitor["strategy_roles"] = ROLES
+        monitor["intraday_project"] = readiness(monitor.get("tushare",{}))
+        with current_store._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_guard_observations'").fetchone():
+                row=db.execute("SELECT payload FROM paper_guard_observations WHERE account_id=?",(paper_account.id,)).fetchone()
+                monitor["portfolio_guard_observation"] = json.loads(row[0]) if row else None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_skill_experiments'").fetchone():
+                row=db.execute("SELECT payload FROM paper_skill_experiments WHERE account_id=? ORDER BY as_of DESC LIMIT 1",(paper_account.id,)).fetchone()
+                monitor["skill_experiment"] = json.loads(row[0]) if row else None
+
+        payload["decision_monitor"]=monitor
+    payload["strategy_results"] = strategy_results
+    payload["quote_status"] = quote_status
+    payload["combined_strategy"] = {
+        "score": combined_score,
+        "result": combined_result,
+        "trade_date": latest_candidate_date or None,
+        "voting_strategy_count": len(enabled_scores),
+    }
+    try:
+        from .github_skills.adapter import skill_status
+        payload["github_skills"] = skill_status(current_store.path, paper_account.id, os.getenv("AQUANT_GITHUB_SKILLS_MODE", "off"))
+    except Exception:
+        payload["github_skills"] = {"mode": "unavailable", "engine": "deterministic_rules", "sources": [], "latest": None, "review": {"summary": {"total_trades": 0, "total_pnl": 0, "win_rate": 0}, "fees": 0}}
+    payload["account_kind"] = "target_scenario" if is_scenario else "active_target_paper" if target_active else "continuous_paper"
+    if target_active:
+        payload["account_description"] = "原目标情景账本保留；启用日期后的新增记录为持续纸面运行，不将历史情景收益归因于新策略。"
+        payload["automation"] = {"enabled": True, "start_date": os.getenv("AQUANT_PAPER_TARGET_START_DATE"), "signal_after": os.getenv("AQUANT_PAPER_RUN_AFTER", "15:10"), "execution": "frozen_daily_intraday_confirmation" if policy_enabled() else "next_available_open"}
+    if is_scenario:
+        payload["configuration"]["autonomous"] = False
+        payload["github_skills"]["mode"] = "historical_scenario"
+        payload["account_description"] = "原站默认目标情景账户；历史情景、事后筛选，不代表持续运行账户的收益。"
+    # Display-only identities: local complete directory includes risk/ST names
+    # excluded from the trading universe. Fresh daily directory labels take priority.
+    from pathlib import Path
+    from .stock_identity import attach_stock_names
+    metadata = []
+    try:
+        directory = Path(os.getenv("AQUANT_STOCK_UNIVERSE_PATH", "data/stock_universe_ths.json"))
+        if directory.exists() and directory.stat().st_size < 8_000_000:
+            raw = json.loads(directory.read_text(encoding="utf-8"))
+            metadata = raw if isinstance(raw, list) else raw.get("item", []) if isinstance(raw, dict) else []
+    except (OSError, ValueError):
+        metadata = []
+    if paper_account is not None:
+        with current_store._connect() as db:
+            metadata += [dict(row) for row in db.execute("SELECT symbol,name FROM paper_universe_rows WHERE account_id=? AND trade_date=(SELECT MAX(trade_date) FROM paper_universe_rows WHERE account_id=?)", (paper_account.id, paper_account.id))]
+    attach_stock_names(payload, metadata)
+    return payload
+
+
+def paper_strategy_summary_payload(store_: PaperTradingStore | None = None) -> dict[str, object]:
+    target_enabled = os.getenv("AQUANT_PAPER_TARGET_ENABLED", "false").lower() in {"true","1","yes"}
+    summary_account = os.getenv("AQUANT_PAPER_DISPLAY_ACCOUNT", "").strip() if target_enabled else ""
+    payload = paper_trading_status_payload(store_, account_name=summary_account or os.getenv("AQUANT_PAPER_ACCOUNT", "system-paper-v1").strip() or "system-paper-v1")
+    positions = payload.get("positions", []) if isinstance(payload.get("positions"), list) else []
+    return {
+        "status": payload.get("status", "ready"),
+        "mode": "paper_only",
+        "configuration": payload.get("configuration", {}),
+        "strategy_results": payload.get("strategy_results", []),
+        "combined_strategy": payload.get("combined_strategy", {}),
+        "position_overview": [
+            {
+                "name": item.get("name") or item.get("symbol"),
+                "symbol": item.get("symbol"),
+                "exchange": item.get("exchange"),
+                "strategy_name": item.get("strategy_name"),
+            }
+            for item in positions
+        ],
+        "metrics": {"total_return": 0.0, "max_drawdown": 0.0, "sharpe": 0.0},
+        "positions": [],
+        "candidates": [],
+        "orders": [],
+        "equity": [],
+        "runs": [],
+        "universe": None,
+        "fill_count": 0,
+        "total_fees": 0.0,
+    }
+
+
+def update_paper_strategies_payload(token: str, payload: dict[str, object]) -> dict[str, object]:
+    account = account_from_token(token)
+    if account.role != "admin":
+        raise PermissionError("只有管理员可以修改纸面交易策略。")
+    raise ValueError("自动纸面交易由系统自主选择策略；策略组合请在策略中心研究，不会修改自动账户。")
 
 
 def add_journal_payload(token: str, payload: dict[str, object], *, store: PortfolioStore | None = None) -> dict[str, object]:
@@ -1572,6 +2232,72 @@ class LiveApiHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
         market = _normalize_market((query.get("market") or ["cn"])[0])
+        if path.startswith("/api/cn-strategy-lab/"):
+            try:
+                token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                actor = account_from_token(token)
+            except Exception:
+                _json_response(self, {"ok": False, "message": "请先登录"}, status=401)
+                return
+            try:
+                from aquant.cn_strategy_lab import request as lab_request
+                if "GET" == "POST" and actor.role != "admin":
+                    _json_response(self, {"ok": False, "message": "系统研究任务需要管理员权限"}, status=403)
+                    return
+                _json_response(self, lab_request("GET",path,None,query))
+            except ValueError as exc:
+                _json_response(self,{"ok":False,"message":str(exc)},status=400)
+            except Exception:
+                _json_response(self,{"ok":False,"message":"研究服务暂不可用；不会创建交易订单"},status=503)
+            return
+        if path.startswith("/api/cn-managers/"):
+            try:
+                token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                actor = account_from_token(token)
+            except Exception:
+                _json_response(self, {"ok": False, "message": "请先登录"}, status=401)
+                return
+            try:
+                from aquant.cn_manager_runtime import request as manager_request
+                if "GET" == "POST" and actor.role != "admin":
+                    _json_response(self, {"ok": False, "message": "系统研究任务需要管理员权限"}, status=403)
+                    return
+                _json_response(self, manager_request("GET",path,None,query))
+            except ValueError as exc:
+                _json_response(self,{"ok":False,"message":str(exc)},status=400)
+            except Exception:
+                _json_response(self,{"ok":False,"message":"研究服务暂不可用；不会创建交易订单"},status=503)
+            return
+        if path.startswith("/api/us-strategy/"):
+            try:
+                token=self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+                account=account_from_token(token)
+                if not account.is_active:raise PermissionError()
+            except Exception:
+                _json_response(self,{"ok":False,"message":"请登录后使用美股策略中心"},status=401)
+                return
+            try:
+                if path=="/api/us-strategy/catalog":result=us_center_catalog()
+                elif path=="/api/us-strategy/analysis":result=US_STRATEGY_SERVICE.analysis((query.get("symbol") or ["NVDA"])[0])
+                elif path=="/api/us-strategy/compare":result=US_STRATEGY_SERVICE.compare((query.get("symbols") or [""])[0],(query.get("strategies") or [""])[0])
+                else:
+                    _json_response(self,{"ok":False,"message":"美股研究接口不存在"},status=404)
+                    return
+                _json_response(self,result)
+            except ValueError:
+                _json_response(self,{"ok":False,"message":"仅支持美股代码、美股策略ID及最多6只股票的比较"},status=400)
+            except Exception:
+                _json_response(self,{"ok":False,"message":"美股研究数据暂不可用；没有生成替代信号"},status=503)
+            return
+        if path == "/api/us-paper/auth":
+            try:
+                token=self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                account=account_from_token(token)
+                if not account.is_active:raise PermissionError("inactive")
+                _json_response(self,{"ok":True})
+            except Exception:
+                _json_response(self,{"ok":False,"message":"请登录后使用"},status=401)
+            return
         if path == "/api/health":
             _json_response(self, {"ok": True, "service": "aquant_api", "updated_at": int(time.time())})
             return
@@ -1613,11 +2339,36 @@ class LiveApiHandler(BaseHTTPRequestHandler):
             try:
                 token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
                 _json_response(self, admin_accounts_payload(token))
+            except PermissionError as exc:
+                # Authentication failures are 401; a valid non-admin account is
+                # authenticated but forbidden from this admin-only resource.
+                status = 403 if "管理员" in str(exc) else 401
+                _json_response(self, {"ok": False, "message": str(exc)}, status=status)
             except Exception as exc:
                 _json_response(self, {"ok": False, "message": str(exc)}, status=401)
             return
         if path == "/api/strategies":
             _json_response(self, {"items": strategy_catalog_payload()}, max_age=600)
+            return
+        if path == "/api/us-quant/spec":
+            _json_response(
+                self,
+                {
+                    "status": "ok",
+                    "mode": "paper_only",
+                    "strategies": us_strategy_catalog(),
+                    "testSpec": US_QUANT_TEST_SPEC,
+                    "runtime": nautilus_runtime_status(),
+                },
+                max_age=600,
+            )
+            return
+        if path == "/api/us-quant/board":
+            try:
+                max_price = float((query.get("max_price") or query.get("maxPrice") or ["100"])[0])
+            except (TypeError, ValueError):
+                max_price = 100.0
+            _json_response(self, us_quant_board_payload(max_price), max_age=20)
             return
         if path == "/api/research/signals":
             symbol = (query.get("symbol") or [""])[0]
@@ -1626,6 +2377,17 @@ class LiveApiHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/research/model-status":
             _json_response(self, research_model_status_payload(), max_age=30)
+            return
+        if path == "/api/paper-trading/status":
+            try:
+                token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                account_from_token(token)
+                _json_response(self, paper_trading_status_payload())
+            except Exception as exc:
+                _json_response(self, {"ok": False, "message": str(exc)}, status=401)
+            return
+        if path == "/api/paper-trading/strategy-summary":
+            _json_response(self, paper_strategy_summary_payload(), max_age=30)
             return
         if path == "/api/symbol-search":
             keyword = (query.get("q") or [""])[0]
@@ -1681,6 +2443,18 @@ class LiveApiHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 _json_response(self, {"ok": False, "message": str(exc)}, status=500)
             return
+        if path == "/api/strategy-combination":
+            try:
+                symbols = (query.get("symbols") or [""])[0]
+                strategies = (query.get("strategies") or [""])[0]
+                provider_name = _market_provider_name(market)
+                _json_response(
+                    self,
+                    strategy_combination_payload(symbols, strategies, provider_name=provider_name, market=market),
+                )
+            except Exception as exc:
+                _json_response(self, {"ok": False, "message": str(exc)}, status=500)
+            return
         if path == "/api/consensus":
             try:
                 symbol = (query.get("symbol") or ["AAPL"])[0]
@@ -1722,6 +2496,42 @@ class LiveApiHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             body = _read_json_body(self)
+            if path.startswith("/api/cn-strategy-lab/"):
+                try:
+                    token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                    actor = account_from_token(token)
+                except Exception:
+                    _json_response(self, {"ok": False, "message": "请先登录"}, status=401)
+                    return
+                try:
+                    from aquant.cn_strategy_lab import request as lab_request
+                    if "POST" == "POST" and actor.role != "admin":
+                        _json_response(self, {"ok": False, "message": "系统研究任务需要管理员权限"}, status=403)
+                        return
+                    _json_response(self, lab_request("POST",path,body,{}))
+                except ValueError as exc:
+                    _json_response(self,{"ok":False,"message":str(exc)},status=400)
+                except Exception:
+                    _json_response(self,{"ok":False,"message":"研究服务暂不可用；不会创建交易订单"},status=503)
+                return
+            if path.startswith("/api/cn-managers/"):
+                try:
+                    token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                    actor = account_from_token(token)
+                except Exception:
+                    _json_response(self, {"ok": False, "message": "请先登录"}, status=401)
+                    return
+                try:
+                    from aquant.cn_manager_runtime import request as manager_request
+                    if "POST" == "POST" and actor.role != "admin":
+                        _json_response(self, {"ok": False, "message": "系统研究任务需要管理员权限"}, status=403)
+                        return
+                    _json_response(self, manager_request("POST",path,body,{}))
+                except ValueError as exc:
+                    _json_response(self,{"ok":False,"message":str(exc)},status=400)
+                except Exception:
+                    _json_response(self,{"ok":False,"message":"研究服务暂不可用；不会创建交易订单"},status=503)
+                return
             if path == "/api/login":
                 _json_response(self, authenticate_payload(str(body.get("username") or ""), str(body.get("password") or "")))
                 return
@@ -1748,6 +2558,10 @@ class LiveApiHandler(BaseHTTPRequestHandler):
             if path == "/api/admin/accounts":
                 token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
                 _json_response(self, create_account_payload(token, body))
+                return
+            if path == "/api/paper-trading/strategies":
+                token = self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                _json_response(self, update_paper_strategies_payload(token, body))
                 return
         except Exception as exc:
             _json_response(self, {"ok": False, "message": str(exc)}, status=400)
