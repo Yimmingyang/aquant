@@ -27,3 +27,9 @@ backups/
 *.bak-*
 web/node_modules/
 web/dist/
+
+*.egg-info/
+*.tsbuildinfo
+*.sqlite3-*
+.coverage
+htmlcov/

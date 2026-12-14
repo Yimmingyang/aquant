@@ -33,6 +33,18 @@ streamlit run src/aquant/app.py
 - `src/aquant/reporting` - metrics
 - `src/aquant/app.py` - local dashboard
 
+## React terminal / 网页终端
+
+The React client lives in [web/](web/). Build it independently of the Streamlit dashboard with Node.js 22.12+ and npm. A successful build does not verify live data or broker connectivity.
+
+```sh
+cd web
+npm ci
+npm run build
+```
+
+前端构建输出位于 `web/dist/`。行情接入和模拟交易服务需要单独配置，构建过程不需要券商账户。
+
 ## Verification
 
 ```powershell
@@ -71,4 +83,4 @@ flowchart LR
 
 ## Contributing and security
 
-Report reproducible bugs through [Issues](https://github.com/Yimmingyang/aquant/issues). Never include credentials or private account data in an issue. See [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks. Report reproducible bugs through [Issues](https://github.com/Yimmingyang/aquant/issues). Never include credentials or private account data in an issue. See [SECURITY.md](SECURITY.md).
